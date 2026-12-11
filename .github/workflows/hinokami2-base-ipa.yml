@@ -219,6 +219,7 @@ jobs:
       - name: Build unsigned iPhone IPA (base v0 only)
         env:
           PYTHONUNBUFFERED: "1"
+          DM_DELETE_BASE_PACKAGE_BEFORE_IPA: "1"
         run: |
           set -euo pipefail
           PY="$PYTHON_BIN"
