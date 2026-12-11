@@ -288,17 +288,19 @@ jobs:
           # --romfs separate keeps the exact image used by the app in the build
           # tree. Upload it directly; do not copy it and create another large
           # temporary duplicate on the runner.
-          mapfile -t IMAGES < <(find "$RUNNER_TEMP/hinokami2-build" -type f -name RomFS.img -print)
-          if [ "${#IMAGES[@]}" -ne 1 ]; then
-            echo "Expected exactly one separate RomFS.img; found ${#IMAGES[@]}:"
-            printf '%s\\n' "${IMAGES[@]}"
-            exit 1
-          fi
-          test -s "${IMAGES[0]}"
-          echo "romfs_path=${IMAGES[0]}" >> "$GITHUB_OUTPUT"
-          echo "Separate RomFS image:"
-          ls -lh "${IMAGES[0]}"
-          shasum -a 256 "${IMAGES[0]}"
+          python3 - "$RUNNER_TEMP/hinokami2-build" "$GITHUB_OUTPUT" <<'PYCODE'
+          import pathlib, sys
+          root, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          images = sorted(p for p in root.rglob("RomFS.img") if p.is_file() and p.stat().st_size)
+          if len(images) != 1:
+              raise SystemExit(f"Expected exactly one non-empty separate RomFS.img; found {len(images)}: {images}")
+          image = images[0].resolve()
+          with output.open("a") as handle:
+              handle.write(f"romfs_path={image}\\n")
+          print(f"Separate RomFS image: {image} ({image.stat().st_size} bytes)", flush=True)
+          PYCODE
+          ROMFS_PATH="$(python3 -c 'import pathlib,sys; p=list(pathlib.Path(sys.argv[1]).rglob("RomFS.img")); print(p[0])' "$RUNNER_TEMP/hinokami2-build")"
+          shasum -a 256 "$ROMFS_PATH"
           echo "Final runner disk space:"
           df -h "$RUNNER_TEMP"
 
