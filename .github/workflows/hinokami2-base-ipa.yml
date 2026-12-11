@@ -29,15 +29,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Persist the build tool's fingerprinted shader outputs across ephemeral runners.
-      - name: Restore Hinokami 2 iOS shader cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader
-          key: hinokami2-ios-shaders-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            hinokami2-ios-shaders-${{ runner.os }}-${{ github.ref_name }}-
-
       - name: Reclaim runner disk space
         run: |
           set -euo pipefail
@@ -281,14 +272,6 @@ jobs:
             --no-keep-extracted \
             --out "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" \
             --progress lines
-
-      # Save the completed shader work even when IPA packaging fails.
-      - name: Save Hinokami 2 iOS shader cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/hinokami2-build/0100AD80208A8000_build/shader
-          key: hinokami2-ios-shaders-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Verify IPA
         run: |
