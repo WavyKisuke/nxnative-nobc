@@ -36,14 +36,17 @@ jobs:
       - name: Install build dependencies
         run: |
           brew install python@3.12 xcodegen zstd glslang
-          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/hinokami2-venv"
+          PY="$RUNNER_TEMP/hinokami2-venv/bin/python"
           "$PY" -m pip install --upgrade pip
           "$PY" -m pip install "gdown>=6.1.0" lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
       - name: List Drive folder and download only base NSP plus prod.keys
         run: |
           set -euo pipefail
-          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          PY="$PYTHON_BIN"
           "$PY" -m gdown "$DRIVE_FOLDER" --folder --json > "$RUNNER_TEMP/drive-list.json"
           "$PY" - "$RUNNER_TEMP/drive-list.json" "$RUNNER_TEMP/drive-selection.json" <<'PYCODE'
           import json, re, sys
