@@ -269,24 +269,53 @@ jobs:
             --gpu none \
             --allow-other-metal \
             --env-file "$RUNNER_TEMP/hinokami2-env.txt" \
-            --no-keep-extracted \
+            --romfs separate \
+            --keep-extracted \
             --out "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" \
             --progress lines
 
-      - name: Verify IPA
+      - name: Verify IPA and locate separate RomFS image
+        id: verify_outputs
         run: |
           set -euo pipefail
-          test -s "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa"
-          echo "Disk space after IPA packaging and extraction cleanup:"
+          IPA="$RUNNER_TEMP/output/Hinokami2-base-v0.ipa"
+          test -s "$IPA"
+          echo "Disk space after IPA packaging:"
           df -h "$RUNNER_TEMP"
-          unzip -t "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" | tail -3
-          shasum -a 256 "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa"
+          unzip -t "$IPA" | tail -3
+          shasum -a 256 "$IPA"
 
-      - name: Upload IPA as workflow artifact
+          # --romfs separate keeps the exact image used by the app in the build
+          # tree. Upload it directly; do not copy it and create another large
+          # temporary duplicate on the runner.
+          mapfile -t IMAGES < <(find "$RUNNER_TEMP/hinokami2-build" -type f -name RomFS.img -print)
+          if [ "${#IMAGES[@]}" -ne 1 ]; then
+            echo "Expected exactly one separate RomFS.img; found ${#IMAGES[@]}:"
+            printf '%s\\n' "${IMAGES[@]}"
+            exit 1
+          fi
+          test -s "${IMAGES[0]}"
+          echo "romfs_path=${IMAGES[0]}" >> "$GITHUB_OUTPUT"
+          echo "Separate RomFS image:"
+          ls -lh "${IMAGES[0]}"
+          shasum -a 256 "${IMAGES[0]}"
+          echo "Final runner disk space:"
+          df -h "$RUNNER_TEMP"
+
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-base-v0-IPA
           path: ${{ runner.temp }}/output/Hinokami2-base-v0.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload separate RomFS image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hinokami2-base-v0-RomFS
+          path: ${{ steps.verify_outputs.outputs.romfs_path }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
