@@ -25,6 +25,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          echo "Disk space before cleanup:"
+          df -h /
+          # Remove disposable caches and unavailable simulator data; retain the active Xcode toolchain.
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" \\
+            "$HOME/Library/Developer/CoreSimulator/Caches" \\
+            "$HOME/Library/Caches/org.swift.swiftpm" \\
+            "$HOME/Library/Caches/Homebrew" \\
+            /Library/Developer/CoreSimulator/Caches
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          echo "Disk space after cleanup:"
+          df -h /
+
       - name: Check runner and Xcode
         run: |
           sw_vers
@@ -132,44 +148,68 @@ jobs:
                   )
               print(f"Downloaded {label}: {actual} bytes", flush=True)
 
-          chunk_paths = []
-          for number in range(1, 101):
-              item = parts_by_number[number]
-              target = os.path.join(out, f"part-{number:03d}")
-              download_file(item, target, item["name"])
-              chunk_paths.append(target)
-
-          keys_path = os.path.join(out, "prod.keys")
-          download_file(keys[0], keys_path, "prod.keys")
+          # Stream each Drive part directly into the final NSP. This avoids storing
+          # 100 separate chunks plus a second full-size merged copy on the runner.
+          expected_total = sum(int(parts_by_number[n].get("size") or 0) for n in range(1, 101))
+          if expected_total <= 0 or any(int(parts_by_number[n].get("size") or 0) <= 0 for n in range(1, 101)):
+              raise SystemExit("Drive did not report valid sizes for all 100 parts; refusing an unsafe download")
+          import shutil
+          free_bytes = shutil.disk_usage(out).free
+          reserve = 2 * 1024**3
+          if free_bytes < expected_total + reserve:
+              raise SystemExit(
+                  f"Not enough free disk space to stream the NSP: need at least "
+                  f"{(expected_total + reserve) / 1024**3:.1f} GiB, "
+                  f"have {free_bytes / 1024**3:.1f} GiB. Runner cleanup ran first."
+              )
+          print(f"Expected merged NSP size: {expected_total / 1024**3:.2f} GiB", flush=True)
+          print(f"Free disk before download: {free_bytes / 1024**3:.2f} GiB", flush=True)
 
           merged = os.path.join(out, "Hinokami2-base-v0.nsp")
           total = 0
           with open(merged, "wb") as destination:
-              for path in chunk_paths:
-                  with open(path, "rb") as source:
-                      while True:
-                          block = source.read(8 * 1024 * 1024)
-                          if not block:
-                              break
-                          destination.write(block)
-                          total += len(block)
-          if total <= 0 or os.path.getsize(merged) != total:
-              raise SystemExit("Merged NSP size verification failed")
-          print(f"Merged 100 chunks into {merged}: {total} bytes", flush=True)
+              for number in range(1, 101):
+                  item = parts_by_number[number]
+                  start = destination.tell()
+                  request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
+                  downloader = MediaIoBaseDownload(destination, request, chunksize=16 * 1024 * 1024)
+                  done = False
+                  while not done:
+                      status, done = downloader.next_chunk(num_retries=5)
+                      if status:
+                          print(f"{item['name']}: {int(status.progress() * 100)}%", flush=True)
+                  part_bytes = destination.tell() - start
+                  expected_part = int(item["size"])
+                  if part_bytes != expected_part:
+                      raise SystemExit(
+                          f"{item['name']}: size check failed; Drive={expected_part}, downloaded={part_bytes}"
+                      )
+                  total += part_bytes
+                  print(f"Appended {item['name']} ({part_bytes} bytes); total={total}", flush=True)
+
+          if total != expected_total or os.path.getsize(merged) != expected_total:
+              raise SystemExit(
+                  f"Merged NSP size verification failed: expected={expected_total}, actual={os.path.getsize(merged)}"
+              )
+          print(f"Streamed 100 parts into {merged}: {total} bytes", flush=True)
+
+          keys_path = os.path.join(out, "prod.keys")
+          download_file(keys[0], keys_path, "prod.keys")
+          print("Downloaded prod.keys through authenticated Google Drive API.", flush=True)
           print("Downloaded prod.keys through authenticated Google Drive API.", flush=True)
           PYCODE
 
-      - name: Select merged base NSP and prod.keys
+      - name: Prepare build inputs without duplicate NSP copies
         run: |
           set -euo pipefail
           BASE="$RUNNER_TEMP/drive/Hinokami2-base-v0.nsp"
           KEYS="$RUNNER_TEMP/drive/prod.keys"
           test -s "$BASE" && test -s "$KEYS"
-          mkdir -p "$RUNNER_TEMP/hinokami2-base" "$RUNNER_TEMP/output"
-          cp "$BASE" "$RUNNER_TEMP/hinokami2-base/"
-          cp "$KEYS" "$RUNNER_TEMP/prod.keys"
-          echo "Selected merged base NSP: $(basename "$BASE")"
+          mkdir -p "$RUNNER_TEMP/output"
+          echo "Build will use the merged NSP in place; no second NSP copy is created."
           du -h "$BASE"
+          echo "Available disk space before extraction/build:"
+          df -h "$RUNNER_TEMP"
           echo "Update and DLC were not downloaded or included."
 
       - name: Configure no-BC runtime path
@@ -197,6 +237,8 @@ jobs:
         run: |
           set -euo pipefail
           test -s "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa"
+          echo "Disk space after IPA packaging and extraction cleanup:"
+          df -h "$RUNNER_TEMP"
           unzip -t "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" | tail -3
           shasum -a 256 "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa"
 
