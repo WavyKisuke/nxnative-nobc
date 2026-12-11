@@ -12,7 +12,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 20
     steps:
-      - name: Measure runner disk before cleanup
+      - name: Measure runner and disposable storage
         run: |
           set -euo pipefail
           echo "=== Runner identity ==="
@@ -26,20 +26,21 @@ jobs:
             "$HOME/Library/Developer/Xcode/Archives" \
             "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
             "$HOME/Library/Developer/Xcode/DocumentationCache" \
-            "$HOME/Library/Developer/CoreSimulator" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
             "$HOME/Library/Caches/org.swift.swiftpm" \
             "$HOME/Library/Caches/Homebrew" \
             "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
             "/Library/Developer/CoreSimulator/Caches"; do
             if [ -e "$path" ]; then sudo du -sh "$path" 2>/dev/null || true; fi
           done
-          echo "=== Installed simulator runtimes ==="
+          echo "=== Installed simulator runtimes (diagnostic only) ==="
           xcrun simctl list runtimes || true
 
-      - name: Apply safe macOS cleanup and verify free space
+      - name: Apply safe macOS cleanup and verify realistic download headroom
         run: |
           set -euo pipefail
-          echo "=== Remove unavailable simulator devices first ==="
+          echo "=== Remove unavailable simulator devices ==="
           xcrun simctl delete unavailable 2>/dev/null || true
 
           echo "=== Remove disposable Xcode and package caches ==="
@@ -48,7 +49,8 @@ jobs:
             "$HOME/Library/Developer/Xcode/Archives" \
             "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
             "$HOME/Library/Developer/Xcode/DocumentationCache" \
-            "$HOME/Library/Developer/CoreSimulator" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
             "$HOME/Library/Caches/org.swift.swiftpm" \
             "$HOME/Library/Caches/Homebrew" \
             "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
@@ -73,10 +75,17 @@ jobs:
           FREE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
           FREE_GIB="$(awk -v kb="$FREE_KB" 'BEGIN {printf "%.2f", kb/1024/1024}')"
           echo "Free space after cleanup: ${FREE_GIB} GiB"
-          echo "Target before downloading the 12.84 GiB NSP: at least 50 GiB free."
-          if awk -v kb="$FREE_KB" 'BEGIN {exit !(kb >= 50*1024*1024)}'; then
-            echo "PREFLIGHT: SPACE TARGET MET"
+
+          # The base NSP is approximately 12.84 GiB. The build workflow
+          # independently sums the exact 100 Drive part sizes and requires
+          # that exact total plus a 2 GiB safety reserve before downloading.
+          # Do not impose the old, arbitrary 50 GiB pre-download threshold.
+          MIN_FREE_KB=$((15 * 1024 * 1024))
+          echo "Preflight baseline: 15 GiB (12.84 GiB NSP + approximately 2 GiB reserve)."
+          echo "The actual build performs a second, exact size-aware disk check."
+          if [ "$FREE_KB" -ge "$MIN_FREE_KB" ]; then
+            echo "PREFLIGHT: DOWNLOAD HEADROOM AVAILABLE"
           else
-            echo "::error::PREFLIGHT: NOT ENOUGH HEADROOM (need 50 GiB free before downloading the NSP)"
+            echo "::error::PREFLIGHT: less than 15 GiB free after cleanup; do not start the base build."
             exit 1
           fi
