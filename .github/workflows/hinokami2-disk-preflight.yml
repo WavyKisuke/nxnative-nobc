@@ -1,0 +1,63 @@
+name: Hinokami 2 disk preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  disk-preflight:
+    name: Measure clean xcode-27 runner disk
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - name: Measure runner disk before cleanup
+        run: |
+          set -euo pipefail
+          echo "=== Runner identity ==="
+          sw_vers
+          xcodebuild -version
+          echo "=== Disk before cleanup ==="
+          df -h /
+          echo "=== Large disposable directories before cleanup ==="
+          for path in \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/DocumentationCache" \
+            "$HOME/Library/Developer/CoreSimulator" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
+            "/Library/Developer/CoreSimulator/Volumes" \
+            "/Library/Developer/CoreSimulator/Caches"; do
+            if [ -e "$path" ]; then sudo du -sh "$path" 2>/dev/null || true; fi
+          done
+          echo "=== Installed simulator runtimes ==="
+          xcrun simctl list runtimes || true
+
+      - name: Apply the same safe macOS cleanup
+        run: |
+          set -euo pipefail
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/DocumentationCache" \
+            "$HOME/Library/Developer/CoreSimulator" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
+            "/Library/Developer/CoreSimulator/Volumes" \
+            "/Library/Developer/CoreSimulator/Caches"
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          echo "=== Disk after cleanup ==="
+          df -h /
+          echo "=== Free-space preflight ==="
+          FREE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+          FREE_GIB="$(awk -v kb="$FREE_KB" 'BEGIN {printf "%.2f", kb/1024/1024}')"
+          echo "Free space after cleanup: ${FREE_GIB} GiB"
+          echo "Target before downloading the 12.84 GiB NSP: at least 50 GiB free."
+          awk -v kb="$FREE_KB" 'BEGIN { if (kb < 50*1024*1024) { print "PREFLIGHT: NOT ENOUGH HEADROOM"; exit 1 } else { print "PREFLIGHT: SPACE TARGET MET"; exit 0 } }'
