@@ -23,7 +23,6 @@ jobs:
       - name: Check out no-BC source
         uses: actions/checkout@v4
         with:
-          ref: hinokami2-base-no-update
           persist-credentials: false
 
       - name: Check runner and Xcode
@@ -37,54 +36,93 @@ jobs:
       - name: Install build dependencies
         run: |
           brew install python@3.12 xcodegen zstd glslang
-          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/hinokami2-venv"
+          PY="$RUNNER_TEMP/hinokami2-venv/bin/python"
           "$PY" -m pip install --upgrade pip
           "$PY" -m pip install "gdown>=6.1.0" lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
-      - name: List Drive folder and download only base NSP plus prod.keys
+      - name: Download and merge all 100 base-game parts plus prod.keys
         run: |
           set -euo pipefail
-          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          PY="$PYTHON_BIN"
           "$PY" -m gdown "$DRIVE_FOLDER" --folder --json > "$RUNNER_TEMP/drive-list.json"
           "$PY" - "$RUNNER_TEMP/drive-list.json" "$RUNNER_TEMP/drive-selection.json" <<'PYCODE'
-          import json, re, sys
+          import json, os, re, sys
           entries = json.load(open(sys.argv[1], encoding="utf-8"))
           def basename(item):
-              return item["path"].replace("\\", "/").rsplit("/", 1)[-1]
-          base = [x for x in entries if basename(x).lower().endswith(".nsp")
-                  and "0100ad80208a8000" in basename(x).lower()
-                  and re.search(r"(?:\[|[_ -])v0(?:\]|[._ -])", basename(x), re.I)]
+              return item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
+          # Drive stores the base game as Hinokami2.part001 ... Hinokami2.part100.
+          # These are raw sequential chunks (not .zip/.7z volumes); concatenate in numeric order.
+          # Match the exact base-game part stem shown in the user's Drive folder.
+          parts = []
+          for item in entries:
+              name = basename(item)
+              match = re.fullmatch(r"Hinokami2\\.part(\\d{3})", name, re.I)
+              if match:
+                  parts.append((int(match.group(1)), item))
           keys = [x for x in entries if basename(x).lower() == "prod.keys"]
-          if len(base) != 1:
-              raise SystemExit(f"Expected exactly one Hinokami 2 base v0 NSP; found {len(base)}: {[basename(x) for x in base]}")
+          numbers = [n for n, _ in parts]
+          if len(parts) != 100 or sorted(numbers) != list(range(1, 101)):
+              raise SystemExit(
+                  "Expected exactly 100 consecutively numbered base-game parts (.001-.100); "
+                  f"found {len(parts)} with suffixes {sorted(numbers)}"
+              )
           if len(keys) != 1:
-              raise SystemExit(f"Expected exactly one prod.keys; found {len(keys)}: {[basename(x) for x in keys]}")
-          json.dump({"base": base[0], "keys": keys[0]}, open(sys.argv[2], "w"))
-          print("Resolved only the base v0 NSP and prod.keys; update/DLC will not be downloaded.")
+              raise SystemExit(f"Expected exactly one prod.keys; found {len(keys)}")
+          parts.sort(key=lambda pair: pair[0])
+          json.dump({"parts": [item for _, item in parts], "keys": keys[0]},
+                    open(sys.argv[2], "w", encoding="utf-8"))
+          print("Resolved all 100 base v0 chunks and prod.keys; update/DLC excluded.")
           PYCODE
+          mkdir -p "$RUNNER_TEMP/drive"
           "$PY" - "$RUNNER_TEMP/drive-selection.json" "$RUNNER_TEMP/drive" <<'PYCODE'
           import json, os, subprocess, sys
           selected = json.load(open(sys.argv[1], encoding="utf-8"))
           out = sys.argv[2]
-          os.makedirs(out, exist_ok=True)
-          for key in ("base", "keys"):
-              item = selected[key]
-              filename = item["path"].replace("\\", "/").rsplit("/", 1)[-1]
-              target = os.path.join(out, filename)
+          downloaded = []
+          for index, item in enumerate(selected["parts"], 1):
+              filename = item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
+              target = os.path.join(out, f"part-{index:03d}")
               subprocess.run([sys.executable, "-m", "gdown", item["url"], "-O", target], check=True)
-              print(f"Downloaded {filename}")
+              if not os.path.isfile(target) or os.path.getsize(target) == 0:
+                  raise SystemExit(f"Part {index:03d} downloaded empty or missing: {filename}")
+              downloaded.append(target)
+              print(f"Downloaded part {index:03d}/100: {filename} ({os.path.getsize(target)} bytes)")
+          keys = selected["keys"]
+          keys_name = keys["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
+          subprocess.run([sys.executable, "-m", "gdown", keys["url"], "-O",
+                          os.path.join(out, "prod.keys")], check=True)
+          if not os.path.getsize(os.path.join(out, "prod.keys")):
+              raise SystemExit("prod.keys download is empty")
+          merged = os.path.join(out, "Hinokami2-base-v0.nsp")
+          total = 0
+          with open(merged, "wb") as destination:
+              for path in downloaded:
+                  with open(path, "rb") as source:
+                      while True:
+                          block = source.read(8 * 1024 * 1024)
+                          if not block:
+                              break
+                          destination.write(block)
+                          total += len(block)
+          if total == 0 or os.path.getsize(merged) != total:
+              raise SystemExit("Merged NSP size verification failed")
+          print(f"Merged 100 chunks into {merged}: {total} bytes")
+          print(f"Downloaded keys: {keys_name}")
           PYCODE
 
-      - name: Select only base NSP and prod.keys
+      - name: Select merged base NSP and prod.keys
         run: |
           set -euo pipefail
-          BASE="$(find "$RUNNER_TEMP/drive" -type f -iname '*.nsp' -print | head -1)"
-          KEYS="$(find "$RUNNER_TEMP/drive" -type f -iname 'prod.keys' -print | head -1)"
-          test -n "$BASE" && test -n "$KEYS"
+          BASE="$RUNNER_TEMP/drive/Hinokami2-base-v0.nsp"
+          KEYS="$RUNNER_TEMP/drive/prod.keys"
+          test -s "$BASE" && test -s "$KEYS"
           mkdir -p "$RUNNER_TEMP/hinokami2-base" "$RUNNER_TEMP/output"
           cp "$BASE" "$RUNNER_TEMP/hinokami2-base/"
           cp "$KEYS" "$RUNNER_TEMP/prod.keys"
-          echo "Selected base NSP: $(basename "$BASE")"
+          echo "Selected merged base NSP: $(basename "$BASE")"
           du -h "$BASE"
           echo "Update and DLC were not downloaded or included."
 
@@ -97,7 +135,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
-          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          PY="$PYTHON_BIN"
           "$PY" scripts/build_ipa_from_nsp.py \
             "$RUNNER_TEMP/hinokami2-base" \
             --keys "$RUNNER_TEMP/prod.keys" \
