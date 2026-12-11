@@ -99,7 +99,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
-          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          PY="$PYTHON_BIN"
           "$PY" scripts/build_ipa_from_nsp.py \
             "$RUNNER_TEMP/hinokami2-base" \
             --keys "$RUNNER_TEMP/prod.keys" \
