@@ -222,13 +222,13 @@ jobs:
           set -euo pipefail
           PY="$PYTHON_BIN"
           "$PY" scripts/build_ipa_from_nsp.py \
-            "$RUNNER_TEMP/hinokami2-base" \
-            --keys "$RUNNER_TEMP/prod.keys" \
+            "$RUNNER_TEMP/drive" \
+            --keys "$RUNNER_TEMP/drive/prod.keys" \
             --package v0 \
             --platform ios \
             --gpu none \
             --env-file "$RUNNER_TEMP/hinokami2-env.txt" \
-            --keep-extracted \
+            --no-keep-extracted \
             --out "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" \
             --progress lines
 
