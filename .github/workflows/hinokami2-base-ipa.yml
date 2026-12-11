@@ -30,12 +30,38 @@ jobs:
           set -euo pipefail
           echo "Disk space before cleanup:"
           df -h /
-          # Remove disposable caches; retain the active Xcode toolchain and SDKs.
-          sudo rm -rf \
+          show_size() {
+            for path in "$@"; do
+              if [ -e "$path" ]; then
+                sudo du -sh "$path" 2>/dev/null || true
+              fi
+            done
+          }
+          echo "Large disposable Xcode/macOS directories before cleanup:"
+          show_size \
             "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/DocumentationCache" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
             "$HOME/Library/Developer/CoreSimulator/Caches" \
             "$HOME/Library/Caches/org.swift.swiftpm" \
             "$HOME/Library/Caches/Homebrew" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
+            "/Library/Developer/CoreSimulator/Caches"
+          # This is an iPhoneOS device build, not a simulator build. Remove
+          # simulator runtimes and device images, but preserve Xcode, iPhoneOS
+          # SDKs, Command Line Tools, and the Metal toolchain.
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/DocumentationCache" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
             "/Library/Developer/CoreSimulator/Caches"
           xcrun simctl delete unavailable 2>/dev/null || true
           brew cleanup -s 2>/dev/null || true
