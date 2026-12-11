@@ -228,6 +228,7 @@ jobs:
             --package v0 \
             --platform ios \
             --gpu none \
+            --allow-other-metal \
             --env-file "$RUNNER_TEMP/hinokami2-env.txt" \
             --no-keep-extracted \
             --out "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" \
