@@ -30,17 +30,20 @@ jobs:
             "$HOME/Library/Caches/org.swift.swiftpm" \
             "$HOME/Library/Caches/Homebrew" \
             "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
-            "/Library/Developer/CoreSimulator/Volumes" \
             "/Library/Developer/CoreSimulator/Caches"; do
             if [ -e "$path" ]; then sudo du -sh "$path" 2>/dev/null || true; fi
           done
           echo "=== Installed simulator runtimes ==="
           xcrun simctl list runtimes || true
 
-      - name: Apply the same safe macOS cleanup
+      - name: Apply safe macOS cleanup and verify free space
         run: |
           set -euo pipefail
-          sudo rm -rf \
+          echo "=== Remove unavailable simulator devices first ==="
+          xcrun simctl delete unavailable 2>/dev/null || true
+
+          echo "=== Remove disposable Xcode and package caches ==="
+          for path in \
             "$HOME/Library/Developer/Xcode/DerivedData" \
             "$HOME/Library/Developer/Xcode/Archives" \
             "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
@@ -49,15 +52,31 @@ jobs:
             "$HOME/Library/Caches/org.swift.swiftpm" \
             "$HOME/Library/Caches/Homebrew" \
             "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
-            "/Library/Developer/CoreSimulator/Volumes" \
-            "/Library/Developer/CoreSimulator/Caches"
-          xcrun simctl delete unavailable 2>/dev/null || true
+            "/Library/Developer/CoreSimulator/Caches"; do
+            if [ -e "$path" ]; then
+              echo "Cleaning: $path"
+              if sudo rm -rf "$path"; then
+                echo "Removed: $path"
+              else
+                echo "::warning::Could not fully remove: $path"
+              fi
+            else
+              echo "Already absent: $path"
+            fi
+          done
+
+          echo "=== Optional Homebrew cleanup ==="
           brew cleanup -s 2>/dev/null || true
+
           echo "=== Disk after cleanup ==="
           df -h /
-          echo "=== Free-space preflight ==="
           FREE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
           FREE_GIB="$(awk -v kb="$FREE_KB" 'BEGIN {printf "%.2f", kb/1024/1024}')"
           echo "Free space after cleanup: ${FREE_GIB} GiB"
           echo "Target before downloading the 12.84 GiB NSP: at least 50 GiB free."
-          awk -v kb="$FREE_KB" 'BEGIN { if (kb < 50*1024*1024) { print "PREFLIGHT: NOT ENOUGH HEADROOM"; exit 1 } else { print "PREFLIGHT: SPACE TARGET MET"; exit 0 } }'
+          if awk -v kb="$FREE_KB" 'BEGIN {exit !(kb >= 50*1024*1024)}'; then
+            echo "PREFLIGHT: SPACE TARGET MET"
+          else
+            echo "::error::PREFLIGHT: NOT ENOUGH HEADROOM (need 50 GiB free before downloading the NSP)"
+            exit 1
+          fi
