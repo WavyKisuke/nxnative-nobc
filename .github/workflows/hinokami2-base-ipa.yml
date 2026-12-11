@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 360
     env:
       GAME_TITLE_ID: "0100AD80208A8000"
-      DRIVE_FOLDER: "https://drive.google.com/drive/folders/1fn8tAJ2813_Yv09Ug4Fsz9nhdDvPope0"
+      GOOGLE_DRIVE_FOLDER_ID: ${{ vars.GOOGLE_DRIVE_FOLDER_ID }}
       DM_NO_BC_ASTC: "all"
     steps:
       - name: Check out no-BC source
@@ -40,93 +40,112 @@ jobs:
           "$BASE_PY" -m venv "$RUNNER_TEMP/hinokami2-venv"
           PY="$RUNNER_TEMP/hinokami2-venv/bin/python"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install "gdown>=6.1.0" lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip install google-api-python-client google-auth lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
       - name: Download and merge all 100 base-game parts plus prod.keys
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
         run: |
           set -euo pipefail
           PY="$PYTHON_BIN"
-          "$PY" -m gdown "$DRIVE_FOLDER" --folder --json > "$RUNNER_TEMP/drive-list.json"
-          "$PY" - "$RUNNER_TEMP/drive-list.json" "$RUNNER_TEMP/drive-selection.json" <<'PYCODE'
-          import json, os, re, sys
-          entries = json.load(open(sys.argv[1], encoding="utf-8"))
-          def basename(item):
-              return item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
-          # Drive stores the base game as Hinokami2.part001 ... Hinokami2.part100.
-          # These are raw sequential chunks (not .zip/.7z volumes); concatenate in numeric order.
-          # Match the exact base-game part stem shown in the user's Drive folder.
-          parts = []
+          "$PY" - "$RUNNER_TEMP/drive" <<'PYCODE'
+          import io, json, os, re, sys
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+
+          folder_id = os.environ.get("GOOGLE_DRIVE_FOLDER_ID", "").strip()
+          raw_credentials = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
+          if not folder_id:
+              raise SystemExit("Missing Actions variable GOOGLE_DRIVE_FOLDER_ID")
+          if not raw_credentials:
+              raise SystemExit("Missing Actions secret GOOGLE_SERVICE_ACCOUNT_JSON")
+
+          try:
+              info = json.loads(raw_credentials)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(f"GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON: {exc}")
+          credentials = service_account.Credentials.from_service_account_info(
+              info, scopes=["https://www.googleapis.com/auth/drive.readonly"]
+          )
+          drive = build("drive", "v3", credentials=credentials, cache_discovery=False)
+          query = f"'{folder_id}' in parents and trashed = false"
+          entries = []
+          page_token = None
+          while True:
+              response = drive.files().list(
+                  q=query,
+                  pageSize=1000,
+                  pageToken=page_token,
+                  fields="nextPageToken,files(id,name,size,mimeType)",
+                  supportsAllDrives=True,
+                  includeItemsFromAllDrives=True,
+              ).execute()
+              entries.extend(response.get("files", []))
+              page_token = response.get("nextPageToken")
+              if not page_token:
+                  break
+
+          parts_by_number = {}
+          keys = []
           for item in entries:
-              name = basename(item)
+              name = item.get("name", "")
               match = re.fullmatch(r"Hinokami2\.part(\d{3})", name, re.I)
               if match:
-                  parts.append((int(match.group(1)), item))
-          keys = [x for x in entries if basename(x).lower() == "prod.keys"]
-          numbers = [n for n, _ in parts]
-          if len(parts) != 100 or sorted(numbers) != list(range(1, 101)):
+                  number = int(match.group(1))
+                  if number in parts_by_number:
+                      raise SystemExit(f"Duplicate Drive part number: {number:03d}")
+                  parts_by_number[number] = item
+              if name.lower() == "prod.keys":
+                  keys.append(item)
+
+          expected = set(range(1, 101))
+          found = set(parts_by_number)
+          if found != expected:
+              missing = sorted(expected - found)
+              extra = sorted(found - expected)
               raise SystemExit(
-                  "Expected exactly 100 consecutively numbered base-game parts (part001-part100); "
-                  f"found {len(parts)} with suffixes {sorted(numbers)}"
+                  f"Drive folder must contain Hinokami2.part001-part100. "
+                  f"Missing={[f'{n:03d}' for n in missing]}, extra={[f'{n:03d}' for n in extra]}"
               )
           if len(keys) != 1:
-              raise SystemExit(f"Expected exactly one prod.keys; found {len(keys)}")
-          parts.sort(key=lambda pair: pair[0])
-          json.dump({"parts": [item for _, item in parts], "keys": keys[0]},
-                    open(sys.argv[2], "w", encoding="utf-8"))
-          print("Resolved all 100 base v0 chunks and prod.keys; update/DLC excluded.")
-          PYCODE
-          mkdir -p "$RUNNER_TEMP/drive"
-          "$PY" - "$RUNNER_TEMP/drive-selection.json" "$RUNNER_TEMP/drive" <<'PYCODE'
-          import json, os, subprocess, sys, time
-          selected = json.load(open(sys.argv[1], encoding="utf-8"))
-          out = sys.argv[2]
-          downloaded = []
+              raise SystemExit(f"Expected exactly one prod.keys in Drive folder; found {len(keys)}")
 
-          def download_with_retry(url, target, label):
-              # Drive occasionally rate-limits gdown's public-link lookup.
-              # Retry with resume, then retry without cached cookies.
-              attempts = [
-                  ([], 0),
-                  (["--continue"], 20),
-                  (["--no-cookies"], 40),
-                  (["--no-cookies", "--continue"], 80),
-                  (["--no-cookies", "--continue"], 120),
-              ]
-              last_code = None
-              for attempt, (extra, delay) in enumerate(attempts, 1):
-                  if delay:
-                      print(f"{label}: retry {attempt}/5 in {delay}s", flush=True)
-                      time.sleep(delay)
-                  command = [sys.executable, "-m", "gdown", url, "-O", target, *extra]
-                  result = subprocess.run(command, check=False)
-                  last_code = result.returncode
-                  if result.returncode == 0 and os.path.isfile(target) and os.path.getsize(target) > 0:
-                      return
-                  print(f"{label}: attempt {attempt}/5 failed (exit {result.returncode})", flush=True)
-              raise SystemExit(
-                  f"{label}: Google Drive download failed after 5 attempts. "
-                  "Check that the file is shared as Anyone with the link (Viewer), "
-                  "and that Drive has not reached its download quota."
-              )
+          out = sys.argv[1]
+          os.makedirs(out, exist_ok=True)
 
-          for index, item in enumerate(selected["parts"], 1):
-              filename = item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
-              target = os.path.join(out, f"part-{index:03d}")
-              download_with_retry(item["url"], target, f"Part {index:03d} ({filename})")
-              downloaded.append(target)
-              print(f"Downloaded part {index:03d}/100: {filename} ({os.path.getsize(target)} bytes)")
+          def download_file(item, target, label):
+              request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
+              with open(target, "wb") as handle:
+                  downloader = MediaIoBaseDownload(handle, request, chunksize=16 * 1024 * 1024)
+                  done = False
+                  while not done:
+                      status, done = downloader.next_chunk(num_retries=5)
+                      if status:
+                          print(f"{label}: {int(status.progress() * 100)}%", flush=True)
+              actual = os.path.getsize(target)
+              expected_size = int(item.get("size") or 0)
+              if actual <= 0 or (expected_size and actual != expected_size):
+                  raise SystemExit(
+                      f"{label}: size check failed; Drive={expected_size}, downloaded={actual}"
+                  )
+              print(f"Downloaded {label}: {actual} bytes", flush=True)
 
-          keys = selected["keys"]
-          keys_name = keys["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
-          keys_target = os.path.join(out, "prod.keys")
-          download_with_retry(keys["url"], keys_target, "prod.keys")
-          if not os.path.getsize(keys_target):
-              raise SystemExit("prod.keys download is empty")
+          chunk_paths = []
+          for number in range(1, 101):
+              item = parts_by_number[number]
+              target = os.path.join(out, f"part-{number:03d}")
+              download_file(item, target, item["name"])
+              chunk_paths.append(target)
+
+          keys_path = os.path.join(out, "prod.keys")
+          download_file(keys[0], keys_path, "prod.keys")
+
           merged = os.path.join(out, "Hinokami2-base-v0.nsp")
           total = 0
           with open(merged, "wb") as destination:
-              for path in downloaded:
+              for path in chunk_paths:
                   with open(path, "rb") as source:
                       while True:
                           block = source.read(8 * 1024 * 1024)
@@ -134,10 +153,10 @@ jobs:
                               break
                           destination.write(block)
                           total += len(block)
-          if total == 0 or os.path.getsize(merged) != total:
+          if total <= 0 or os.path.getsize(merged) != total:
               raise SystemExit("Merged NSP size verification failed")
-          print(f"Merged 100 chunks into {merged}: {total} bytes")
-          print(f"Downloaded keys: {keys_name}")
+          print(f"Merged 100 chunks into {merged}: {total} bytes", flush=True)
+          print("Downloaded prod.keys through authenticated Google Drive API.", flush=True)
           PYCODE
 
       - name: Select merged base NSP and prod.keys
