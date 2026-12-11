@@ -84,6 +84,12 @@ jobs:
           PY="$RUNNER_TEMP/hinokami2-venv/bin/python"
           "$PY" -m pip install --upgrade pip
           "$PY" -m pip install google-api-python-client google-auth lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          # Keep the installed venv and Homebrew packages; discard only download caches.
+          "$PY" -m pip cache purge || true
+          brew cleanup -s || true
+          rm -rf "$HOME/Library/Caches/pip" "$HOME/Library/Caches/Homebrew"
+          echo "Disk space after dependency installation/cache purge:"
+          df -h "$RUNNER_TEMP"
           echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
 
       - name: Download and merge all 100 base-game parts plus prod.keys
