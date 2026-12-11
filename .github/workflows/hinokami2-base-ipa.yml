@@ -19,6 +19,10 @@ jobs:
       GAME_TITLE_ID: "0100AD80208A8000"
       GOOGLE_DRIVE_FOLDER_ID: "1fn8tAJ2813_Yv09Ug4Fsz9nhdDvPope0"
       DM_NO_BC_ASTC: "all"
+      # This is an iPhone-only IPA. Keep the Mac-side Metal compile disabled;
+      # dmsh_build.py still emits the shared MSL/reflection data needed by iOS.
+      # Avoiding the unused Mac metallibs saves about 5.8 GiB on this runner.
+      DMSH_TARGETS: "ios"
     steps:
       - name: Check out no-BC source
         uses: actions/checkout@v4
