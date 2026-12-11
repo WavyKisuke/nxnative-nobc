@@ -59,14 +59,14 @@ jobs:
           parts = []
           for item in entries:
               name = basename(item)
-              match = re.fullmatch(r"Hinokami2\\.part(\\d{3})", name, re.I)
+              match = re.fullmatch(r"Hinokami2\.part(\d{3})", name, re.I)
               if match:
                   parts.append((int(match.group(1)), item))
           keys = [x for x in entries if basename(x).lower() == "prod.keys"]
           numbers = [n for n, _ in parts]
           if len(parts) != 100 or sorted(numbers) != list(range(1, 101)):
               raise SystemExit(
-                  "Expected exactly 100 consecutively numbered base-game parts (.001-.100); "
+                  "Expected exactly 100 consecutively numbered base-game parts (part001-part100); "
                   f"found {len(parts)} with suffixes {sorted(numbers)}"
               )
           if len(keys) != 1:
