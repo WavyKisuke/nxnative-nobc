@@ -78,23 +78,50 @@ jobs:
           PYCODE
           mkdir -p "$RUNNER_TEMP/drive"
           "$PY" - "$RUNNER_TEMP/drive-selection.json" "$RUNNER_TEMP/drive" <<'PYCODE'
-          import json, os, subprocess, sys
+          import json, os, subprocess, sys, time
           selected = json.load(open(sys.argv[1], encoding="utf-8"))
           out = sys.argv[2]
           downloaded = []
+
+          def download_with_retry(url, target, label):
+              # Drive occasionally rate-limits gdown's public-link lookup.
+              # Retry with resume, then retry without cached cookies.
+              attempts = [
+                  ([], 0),
+                  (["--continue"], 20),
+                  (["--no-cookies"], 40),
+                  (["--no-cookies", "--continue"], 80),
+                  (["--no-cookies", "--continue"], 120),
+              ]
+              last_code = None
+              for attempt, (extra, delay) in enumerate(attempts, 1):
+                  if delay:
+                      print(f"{label}: retry {attempt}/5 in {delay}s", flush=True)
+                      time.sleep(delay)
+                  command = [sys.executable, "-m", "gdown", url, "-O", target, *extra]
+                  result = subprocess.run(command, check=False)
+                  last_code = result.returncode
+                  if result.returncode == 0 and os.path.isfile(target) and os.path.getsize(target) > 0:
+                      return
+                  print(f"{label}: attempt {attempt}/5 failed (exit {result.returncode})", flush=True)
+              raise SystemExit(
+                  f"{label}: Google Drive download failed after 5 attempts. "
+                  "Check that the file is shared as Anyone with the link (Viewer), "
+                  "and that Drive has not reached its download quota."
+              )
+
           for index, item in enumerate(selected["parts"], 1):
               filename = item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
               target = os.path.join(out, f"part-{index:03d}")
-              subprocess.run([sys.executable, "-m", "gdown", item["url"], "-O", target], check=True)
-              if not os.path.isfile(target) or os.path.getsize(target) == 0:
-                  raise SystemExit(f"Part {index:03d} downloaded empty or missing: {filename}")
+              download_with_retry(item["url"], target, f"Part {index:03d} ({filename})")
               downloaded.append(target)
               print(f"Downloaded part {index:03d}/100: {filename} ({os.path.getsize(target)} bytes)")
+
           keys = selected["keys"]
           keys_name = keys["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
-          subprocess.run([sys.executable, "-m", "gdown", keys["url"], "-O",
-                          os.path.join(out, "prod.keys")], check=True)
-          if not os.path.getsize(os.path.join(out, "prod.keys")):
+          keys_target = os.path.join(out, "prod.keys")
+          download_with_retry(keys["url"], keys_target, "prod.keys")
+          if not os.path.getsize(keys_target):
               raise SystemExit("prod.keys download is empty")
           merged = os.path.join(out, "Hinokami2-base-v0.nsp")
           total = 0
