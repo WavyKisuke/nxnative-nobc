@@ -70,7 +70,7 @@ jobs:
               item = selected[key]
               filename = item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
               target = os.path.join(out, filename)
-              subprocess.run(["gdown", item["url"], "-O", target], check=True)
+              subprocess.run([sys.executable, "-m", "gdown", item["url"], "-O", target], check=True)
               print(f"Downloaded {filename}")
           PYCODE
 
