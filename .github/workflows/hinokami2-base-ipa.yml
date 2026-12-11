@@ -38,36 +38,54 @@ jobs:
           brew install python@3.12 xcodegen zstd glslang
           PY="$(brew --prefix python@3.12)/bin/python3.12"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install gdown lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip install "gdown>=6.1.0" lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
 
-      - name: Download game folder from Google Drive
+      - name: List Drive folder and download only base NSP plus prod.keys
         run: |
           set -euo pipefail
           PY="$(brew --prefix python@3.12)/bin/python3.12"
-          mkdir -p "$RUNNER_TEMP/drive"
-          "$PY" -m gdown --folder "$DRIVE_FOLDER" -O "$RUNNER_TEMP/drive" --remaining-ok
-          echo "Drive download complete."
-          find "$RUNNER_TEMP/drive" -maxdepth 5 -type f -print | sed 's#^.*/##' | head -100
+          "$PY" -m gdown "$DRIVE_FOLDER" --folder --json > "$RUNNER_TEMP/drive-list.json"
+          "$PY" - "$RUNNER_TEMP/drive-list.json" "$RUNNER_TEMP/drive-selection.json" <<'PYCODE'
+          import json, os, re, sys
+          entries = json.load(open(sys.argv[1], encoding="utf-8"))
+          def basename(item):
+              return item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
+          base = [x for x in entries if basename(x).lower().endswith(".nsp")
+                  and "0100ad80208a8000" in basename(x).lower()
+                  and re.search(r"(?:\\[|[_ -])v0(?:\\]|[._ -])", basename(x), re.I)]
+          keys = [x for x in entries if basename(x).lower() == "prod.keys"]
+          if len(base) != 1:
+              raise SystemExit(f"Expected exactly one Hinokami 2 base v0 NSP; found {len(base)}: {[basename(x) for x in base]}")
+          if len(keys) != 1:
+              raise SystemExit(f"Expected exactly one prod.keys; found {len(keys)}: {[basename(x) for x in keys]}")
+          json.dump({"base": base[0], "keys": keys[0]}, open(sys.argv[2], "w"))
+          print("Resolved only the base v0 NSP and prod.keys; update/DLC will not be downloaded.")
+          PYCODE
+          "$PY" - "$RUNNER_TEMP/drive-selection.json" "$RUNNER_TEMP/drive" <<'PYCODE'
+          import json, os, subprocess, sys
+          selected = json.load(open(sys.argv[1], encoding="utf-8"))
+          out = sys.argv[2]
+          os.makedirs(out, exist_ok=True)
+          for key in ("base", "keys"):
+              item = selected[key]
+              filename = item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
+              target = os.path.join(out, filename)
+              subprocess.run(["gdown", item["url"], "-O", target], check=True)
+              print(f"Downloaded {filename}")
+          PYCODE
 
       - name: Select only base NSP and prod.keys
-        id: inputs
         run: |
           set -euo pipefail
-          BASE="$(find "$RUNNER_TEMP/drive" -type f -iname '*.nsp' -print | grep -Ei '0100AD80208A8000.*v0|v0.*0100AD80208A8000' | head -1 || true)"
-          KEYS="$(find "$RUNNER_TEMP/drive" -type f -iname 'prod.keys' -print | head -1 || true)"
-          if [[ -z "$BASE" ]]; then
-            echo "::error::Could not find the base v0 NSP for title ID $GAME_TITLE_ID in the supplied Drive folder."
-            exit 1
-          fi
-          if [[ -z "$KEYS" ]]; then
-            echo "::error::Could not find prod.keys in the supplied Drive folder."
-            exit 1
-          fi
+          BASE="$(find "$RUNNER_TEMP/drive" -type f -iname '*.nsp' -print | head -1)"
+          KEYS="$(find "$RUNNER_TEMP/drive" -type f -iname 'prod.keys' -print | head -1)"
+          test -n "$BASE" && test -n "$KEYS"
           mkdir -p "$RUNNER_TEMP/hinokami2-base" "$RUNNER_TEMP/output"
           cp "$BASE" "$RUNNER_TEMP/hinokami2-base/"
           cp "$KEYS" "$RUNNER_TEMP/prod.keys"
           echo "Selected base NSP: $(basename "$BASE")"
-          echo "Only the selected v0 NSP is copied into the build input. Update and DLC files are excluded."
+          du -h "$BASE"
+          echo "Update and DLC were not downloaded or included."
 
       - name: Configure no-BC runtime path
         run: |
