@@ -115,10 +115,5 @@ jobs:
           unzip -t "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" | tail -3
           shasum -a 256 "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa"
 
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Hinokami2-base-v0-IPA
-          path: ${{ runner.temp }}/output/Hinokami2-base-v0.ipa
-          if-no-files-found: error
-          retention-days: 14
+      - name: Confirm private release destination is not configured
+        run: echo "IPA verified; publication is intentionally withheld until a private output repository is configured."
