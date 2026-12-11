@@ -196,7 +196,6 @@ jobs:
           keys_path = os.path.join(out, "prod.keys")
           download_file(keys[0], keys_path, "prod.keys")
           print("Downloaded prod.keys through authenticated Google Drive API.", flush=True)
-          print("Downloaded prod.keys through authenticated Google Drive API.", flush=True)
           PYCODE
 
       - name: Prepare build inputs without duplicate NSP copies
