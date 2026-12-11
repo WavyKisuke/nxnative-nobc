@@ -4741,6 +4741,15 @@ def _main(args, cleanup):
     g = finalize_provisional_programs(g, programs, provisional)
     merge_games_dir(env, [r.get('profile_dir') for r in programs.values()])
     if programs and romfs_mode == 'separate': raise BuildError('a game of several programs keeps its files in the app (ROMFS / --romfs bundle): Documents holds one RomFS image, one program\'s')
+    # The original NSP is no longer read after extraction, shader generation and packaging inputs are ready.
+    # On large games it can occupy 10+ GiB and starve the final IPA staging directory.
+    if not prepare_xcode and os.environ.get('DM_DELETE_BASE_PACKAGE_BEFORE_IPA') == '1':
+        base_package = Path(fam['base']) if fam.get('base') else None
+        if (base_package and base_package.is_file() and base_package.suffix.lower() in ('.nsp', '.nsz')
+                and base_package.resolve().parent == nsp_dir.resolve()):
+            reclaimed = base_package.stat().st_size
+            base_package.unlink()
+            say(f'reclaimed {reclaimed / 2**30:.2f} GiB: removed the already-extracted base package before IPA staging ({base_package.name})')
     if not prepare_xcode and free_gb(out_ipa.parent) < 5: raise BuildError(f'less than 5 GB free on the volume of {out_ipa.parent}')
     say('preparing the Xcode project' if prepare_xcode else f'building the IPA → {out_ipa}')
     ipa_work = work / ('ipa-speedfix' if ios_variant else 'ipa')
