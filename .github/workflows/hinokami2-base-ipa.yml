@@ -267,6 +267,7 @@ jobs:
           DM_DELETE_BASE_PACKAGE_BEFORE_IPA: "1"
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hinokami2-build"
           PY="$PYTHON_BIN"
           "$PY" scripts/build_ipa_from_nsp.py \
             "$RUNNER_TEMP/drive" \
