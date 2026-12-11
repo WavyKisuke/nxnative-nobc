@@ -530,6 +530,17 @@ def swap_in(tmp, dst):
 def free_gb(p): return vol_space.free_bytes(p) / 2**30
 
 
+def disk_checkpoint(stage, path, minimum_gb):
+    """Log remaining volume space and stop before a costly stage can exhaust the runner."""
+    available = free_gb(path)
+    say(f'disk checkpoint — {stage}: {available:.2f} GiB free; minimum {minimum_gb:.1f} GiB')
+    if available < minimum_gb:
+        raise BuildError(
+            f'low disk space at {stage}: {available:.2f} GiB free, '
+            f'need at least {minimum_gb:.1f} GiB; stopping before the next expensive stage'
+        )
+
+
 def tool_env(environ=os.environ):
     """The environment the build's tools run in: the caller's PATH first, so the tools it selects (a venv's python3, mise's zstd) are the ones that run,
     then TOOL_PATHS for the tools it lacks (a GUI app such as Spyder gets only the system PATH, or none). Cloud saves are off (run_saves.cloud_off): the build's host runs
@@ -4503,6 +4514,7 @@ def _main(args, cleanup):
                      extract_dump(ex, ver, u or b, app, total=romfs_sizes[ver]) if dump else
                      extract(nx, keys, ex, ver, b, u, logs, app, repo))
         if not nup and not dump and not existing: extract_html(nx, keys, dirs[ver], b, u, logs, app, repo)
+    disk_checkpoint('after game extraction', work, 6)
     check_formats(dirs)
     check_versions_aarch64(dirs, logs, g, nacp.name(dirs[versions[0]] / 'control.nacp') or f'{app:016X}')   # before build_mismatch, derive_profile and build_sources read the modules
     bad = [] if derived else [f'{v}: {x}' for v in versions for x in build_mismatch(dirs[v], v, g)]   # every module's build ID must be the one the profile registers for its version
@@ -4653,9 +4665,11 @@ def _main(args, cleanup):
             return g
         derive_dlc = (lambda: derive_shader_tables('the optional shader content differs from the registered tables (DLC or gameplay captures)')) if not write_tables else None
         derive_compute = (lambda: derive_shader_tables('the reader decoded additional compute kernels from this registered build')) if not write_tables else None
+        disk_checkpoint('before shader archive split', work, 6)
         pkey = split_shaders(py, repo, [rfs.source(dirs[v]) for v in sv], [dirs[v] / 'ExeFS/main' for v in sv], sh / 'pkg', env, logs, g, own, oodle, dlc_roms, derive_dlc, derive_compute, glslc_play=play, write_tables=write_tables)
         if observed_glslc is not None: check_glslc_coverage(observed_glslc, g)
         seen = seen_keys(g, sh, seen_logs(work, app), seen_lists(work, app)) if seen_shaders else None
+        disk_checkpoint('before iOS shader-library compilation', work, 6)
         ios = build_shaders(py, repo, sh, xlate, env, logs, g, pkey, mac, seen, None if mac else ios_wants_pulling(g, ios_gpus(gpu_opt, g, default_gpu_opt), prepare_xcode, env))
         if nvn_gl:
             mac_out = ios if mac else sh / 'cache'
@@ -4750,7 +4764,8 @@ def _main(args, cleanup):
             reclaimed = base_package.stat().st_size
             base_package.unlink()
             say(f'reclaimed {reclaimed / 2**30:.2f} GiB: removed the already-extracted base package before IPA staging ({base_package.name})')
-    if not prepare_xcode and free_gb(out_ipa.parent) < 5: raise BuildError(f'less than 5 GB free on the volume of {out_ipa.parent}')
+    if not prepare_xcode:
+        disk_checkpoint('before IPA packaging', out_ipa.parent, 5)
     say('preparing the Xcode project' if prepare_xcode else f'building the IPA → {out_ipa}')
     ipa_work = work / ('ipa-speedfix' if ios_variant else 'ipa')
     ipa_env = dict(env, GAME=g.id, W=str(ipa_work), PATCHED=str(patched), ROMFS=str(romfs), MSL_IOS=str(ios), GFXAPI=gfx, DM_PYTHON=py, DM_DISPLAY_NAME=app_name, DM_BUNDLE_ID=bundle_id, AOC=str(aoc or ''), DM_XCODE_DERIVED_DATA=str(work / 'xcode-derived-data'), DM_TEAM_ID=team_id, DM_LANG=lang, CONTROL=str(control))
