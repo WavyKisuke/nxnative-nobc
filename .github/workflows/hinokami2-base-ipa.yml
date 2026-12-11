@@ -53,16 +53,14 @@ jobs:
           entries = json.load(open(sys.argv[1], encoding="utf-8"))
           def basename(item):
               return item["path"].replace("\\\\", "/").rsplit("/", 1)[-1]
-          # Raw split NSP chunks are named with a three-digit suffix: .001 ... .100.
-          # Keep only chunks for this title's base v0; exclude update and DLC files.
+          # Drive stores the base game as Hinokami2.part001 ... Hinokami2.part100.
+          # These are raw sequential chunks (not .zip/.7z volumes); concatenate in numeric order.
+          # Match the exact base-game part stem shown in the user's Drive folder.
           parts = []
           for item in entries:
               name = basename(item)
-              lower = name.lower()
-              match = re.search(r"\\.(\\d{3})$", lower)
-              if ("0100ad80208a8000" in lower
-                  and re.search(r"(?:\\[|[_ -])v0(?:\\]|[._ -])", name, re.I)
-                  and match):
+              match = re.fullmatch(r"Hinokami2\\.part(\\d{3})", name, re.I)
+              if match:
                   parts.append((int(match.group(1)), item))
           keys = [x for x in entries if basename(x).lower() == "prod.keys"]
           numbers = [n for n, _ in parts]
