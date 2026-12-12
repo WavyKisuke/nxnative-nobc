@@ -323,7 +323,7 @@ jobs:
 
       - name: Locate separate RomFS image
         id: locate_romfs
-        if: success()
+        if: always()
         run: |
           set -euo pipefail
           python3 - "$RUNNER_TEMP/hinokami2-build" "$GITHUB_OUTPUT" <<'PYCODE'
@@ -343,7 +343,7 @@ jobs:
           df -h "$RUNNER_TEMP"
 
       - name: Upload separate RomFS image artifact
-        if: success()
+        if: always() && steps.locate_romfs.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-base-v0-RomFS
