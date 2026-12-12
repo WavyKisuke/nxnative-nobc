@@ -319,7 +319,7 @@ jobs:
               raise SystemExit(f"Expected exactly one non-empty separate RomFS.img; found {len(images)}: {images}")
           image = images[0].resolve()
           with output.open("a") as handle:
-              handle.write(f"romfs_path={image}\\n")
+              handle.write(f"romfs_path={image}\n")
           print(f"Separate RomFS image: {image} ({image.stat().st_size} bytes)", flush=True)
           PYCODE
           ROMFS_PATH="$(python3 -c 'import pathlib,sys; p=list(pathlib.Path(sys.argv[1]).rglob("RomFS.img")); print(p[0])' "$RUNNER_TEMP/hinokami2-build")"
