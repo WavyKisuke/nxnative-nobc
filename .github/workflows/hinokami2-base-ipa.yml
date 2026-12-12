@@ -278,8 +278,8 @@ jobs:
             --out "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" \
             --progress lines
 
-      - name: Verify IPA and locate separate RomFS image
-        id: verify_outputs
+      - name: Verify IPA contents
+        id: verify_ipa
         run: |
           set -euo pipefail
           IPA="$RUNNER_TEMP/output/Hinokami2-base-v0.ipa"
@@ -287,7 +287,6 @@ jobs:
           echo "Disk space after IPA packaging:"
           df -h "$RUNNER_TEMP"
           # Guard against accidentally putting the game image back into the IPA.
-          # The base RomFS is delivered as its own artifact to avoid a 18+ GiB ZIP.
           IPA_SIZE="$(stat -f%z "$IPA")"
           if [ "$IPA_SIZE" -ge $((10 * 1024 * 1024 * 1024)) ]; then
             echo "::error::IPA is unexpectedly >=10 GiB; RomFS was probably copied into the app."
@@ -303,14 +302,29 @@ jobs:
                   raise SystemExit(f"RomFS unexpectedly embedded in IPA: {forbidden[:5]}")
               if "Payload/DmIOS.app/romfs.id" not in names:
                   raise SystemExit("IPA is missing Payload/DmIOS.app/romfs.id; external image validation would fail")
-          print(f"Verified split package: IPA={IPA_SIZE} bytes; RomFS is external.", flush=True)
+          print(f"Verified split IPA: {IPA_SIZE} bytes; RomFS is external.", flush=True)
           PYCODE
           unzip -t "$IPA" | tail -3
           shasum -a 256 "$IPA"
 
-          # --romfs separate keeps the exact image used by the app in the build
-          # tree. Upload it directly; do not copy it and create another large
-          # temporary duplicate on the runner.
+      # Publish the IPA immediately after it exists. This step deliberately runs
+      # even if IPA validation failed, so a completed package is not lost merely
+      # because a later check or the separate RomFS artifact fails.
+      - name: Upload IPA artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hinokami2-base-v0-IPA
+          path: ${{ runner.temp }}/output/Hinokami2-base-v0.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+      - name: Locate separate RomFS image
+        id: locate_romfs
+        if: success()
+        run: |
+          set -euo pipefail
           python3 - "$RUNNER_TEMP/hinokami2-build" "$GITHUB_OUTPUT" <<'PYCODE'
           import pathlib, sys
           root, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
@@ -319,7 +333,7 @@ jobs:
               raise SystemExit(f"Expected exactly one non-empty separate RomFS.img; found {len(images)}: {images}")
           image = images[0].resolve()
           with output.open("a") as handle:
-              handle.write(f"romfs_path={image}\n")
+              handle.write(f"romfs_path={image}\\n")
           print(f"Separate RomFS image: {image} ({image.stat().st_size} bytes)", flush=True)
           PYCODE
           ROMFS_PATH="$(python3 -c 'import pathlib,sys; p=list(pathlib.Path(sys.argv[1]).rglob("RomFS.img")); print(p[0])' "$RUNNER_TEMP/hinokami2-build")"
@@ -327,20 +341,12 @@ jobs:
           echo "Final runner disk space:"
           df -h "$RUNNER_TEMP"
 
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Hinokami2-base-v0-IPA
-          path: ${{ runner.temp }}/output/Hinokami2-base-v0.ipa
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
       - name: Upload separate RomFS image artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-base-v0-RomFS
-          path: ${{ steps.verify_outputs.outputs.romfs_path }}
+          path: ${{ steps.locate_romfs.outputs.romfs_path }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
