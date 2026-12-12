@@ -54,8 +54,11 @@ def rows():
 def fixups_keys(path):   # '# KEY<TAB>value' header rows of a rewriter table, as {KEY: value}
     if not path.is_file(): return {}
     text = path.read_text(encoding='utf-8')
-    out = {m[1]: m[2].strip() for m in re.finditer(r'^# (\\w+)\\t(.*)
-
+    out = {m[1]: m[2].strip() for m in re.finditer(r'^# (\w+)\t(.*)$', text, re.M)}
+    # Named Unreal console variables use '# UE_CVAR:<name>\t<offset>'.
+    if re.search(r'^# UE_CVAR:r\.ScreenPercentage\t', text, re.M):
+        out['UE_CVAR_r_ScreenPercentage'] = '1'
+    return out
 
 UNKNOWN_LANGUAGES = 'This game\'s files do not list its languages, so some of these may not be in the game. It may then show another one.'
 
