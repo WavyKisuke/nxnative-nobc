@@ -256,6 +256,10 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
           DM_DELETE_BASE_PACKAGE_BEFORE_IPA: "1"
+          # Keep the multi-gigabyte RomFS out of the IPA. The app reads the
+          # separately uploaded image from Documents/romfs.img and validates
+          # it against the small romfs.id embedded in the app bundle.
+          DM_COPY_ROMFS: "NO"
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/hinokami2-build"
@@ -282,6 +286,25 @@ jobs:
           test -s "$IPA"
           echo "Disk space after IPA packaging:"
           df -h "$RUNNER_TEMP"
+          # Guard against accidentally putting the game image back into the IPA.
+          # The base RomFS is delivered as its own artifact to avoid a 18+ GiB ZIP.
+          IPA_SIZE="$(stat -f%z "$IPA")"
+          if [ "$IPA_SIZE" -ge $((10 * 1024 * 1024 * 1024)) ]; then
+            echo "::error::IPA is unexpectedly >=10 GiB; RomFS was probably copied into the app."
+            exit 1
+          fi
+          "$PYTHON_BIN" - "$IPA" <<'PYCODE'
+          import sys, zipfile
+          ipa = sys.argv[1]
+          with zipfile.ZipFile(ipa) as z:
+              names = set(z.namelist())
+              forbidden = [n for n in names if n == "Payload/DmIOS.app/romfs.img" or n.startswith("Payload/DmIOS.app/romfs/")]
+              if forbidden:
+                  raise SystemExit(f"RomFS unexpectedly embedded in IPA: {forbidden[:5]}")
+              if "Payload/DmIOS.app/romfs.id" not in names:
+                  raise SystemExit("IPA is missing Payload/DmIOS.app/romfs.id; external image validation would fail")
+          print(f"Verified split package: IPA={IPA_SIZE} bytes; RomFS is external.", flush=True)
+          PYCODE
           unzip -t "$IPA" | tail -3
           shasum -a 256 "$IPA"
 
