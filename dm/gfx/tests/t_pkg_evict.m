@@ -25,6 +25,9 @@ int main(void) { @autoreleasepool {
     mtl_init();
     g_tu_manual = 1; g_tu_now = 1000;
     CHECK("small_working_set matches < 6 GB", small_working_set(5461ull << 20) && !small_working_set(6ull << 30) && !small_working_set(12124ull << 20) && !small_working_set(0));
+    CHECK("small working sets evict idle uploads after 10 s", pkg_idle_threshold(0, 5ull << 30) == 100);
+    CHECK("small working sets keep the 2 s critical-pressure cutoff", pkg_idle_threshold(2, 5ull << 30) == 20);
+    CHECK("large working sets retain the existing 30 s and 5 s cutoffs", pkg_idle_threshold(0, 8ull << 30) == 300 && pkg_idle_threshold(2, 8ull << 30) == 50);
     size_t one = 1u << 20, poolsize = NT * one; uint8_t *mem = NULL; if (posix_memalign((void **)&mem, getpagesize(), poolsize)) abort(); memset(mem, 0x5a, poolsize);
     pool_t pool = {.magic = MAGIC('P', 'O', 'O', 'L'), .mem = mem, .size = poolsize, .flags = NVN_MEMORY_POOL_FLAGS_CPU_UNCACHED | NVN_MEMORY_POOL_FLAGS_GPU_CACHED};
     mtl_pool_add(mem, poolsize); nvn_dirty_add_range(mem, poolsize);
