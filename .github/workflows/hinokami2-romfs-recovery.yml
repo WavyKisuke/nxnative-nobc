@@ -1,0 +1,169 @@
+name: Hinokami 2 RomFS-only recovery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hinokami2-romfs-recovery
+  cancel-in-progress: false
+
+jobs:
+  romfs:
+    name: Extract and upload base v0 RomFS only
+    runs-on: xcode-27
+    timeout-minutes: 240
+    env:
+      GOOGLE_DRIVE_FOLDER_ID: "1fn8tAJ2813_Yv09Ug4Fsz9nhdDvPope0"
+      GAME_TITLE_ID: "0100AD80208A8000"
+    steps:
+      - name: Check out no-BC source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Google Drive download dependencies
+        run: |
+          python -m pip install --disable-pip-version-check google-api-python-client google-auth
+
+      - name: Download and merge all 100 base-game parts plus prod.keys
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/drive" <<'PYCODE'
+          import json, os, re, shutil, sys
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+
+          folder_id = os.environ["GOOGLE_DRIVE_FOLDER_ID"]
+          raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
+          if not raw:
+              raise SystemExit("Missing GOOGLE_SERVICE_ACCOUNT_JSON secret")
+          credentials = service_account.Credentials.from_service_account_info(
+              json.loads(raw),
+              scopes=["https://www.googleapis.com/auth/drive.readonly"],
+          )
+          drive = build("drive", "v3", credentials=credentials, cache_discovery=False)
+          query = f"'{folder_id}' in parents and trashed = false"
+          entries, token = [], None
+          while True:
+              page = drive.files().list(
+                  q=query, pageSize=1000, pageToken=token,
+                  fields="nextPageToken,files(id,name,size)",
+                  supportsAllDrives=True, includeItemsFromAllDrives=True,
+              ).execute()
+              entries.extend(page.get("files", []))
+              token = page.get("nextPageToken")
+              if not token:
+                  break
+
+          parts = {}
+          keys = []
+          for item in entries:
+              name = item.get("name", "")
+              match = re.fullmatch(r"Hinokami2\.part(\d{3})", name, re.I)
+              if match:
+                  number = int(match.group(1))
+                  if number in parts:
+                      raise SystemExit(f"Duplicate part {number:03d}")
+                  parts[number] = item
+              if name.lower() == "prod.keys":
+                  keys.append(item)
+          expected = set(range(1, 101))
+          if set(parts) != expected:
+              raise SystemExit(f"Expected parts 001-100; missing {sorted(expected-set(parts))}")
+          if len(keys) != 1:
+              raise SystemExit(f"Expected exactly one prod.keys; found {len(keys)}")
+
+          out = sys.argv[1]
+          os.makedirs(out, exist_ok=True)
+          total_expected = sum(int(parts[n].get("size") or 0) for n in range(1, 101))
+          if total_expected <= 0 or any(int(parts[n].get("size") or 0) <= 0 for n in range(1, 101)):
+              raise SystemExit("Drive did not report valid sizes for every NSP part")
+          free = shutil.disk_usage(out).free
+          reserve = 2 * 1024**3
+          if free < total_expected + reserve:
+              raise SystemExit(f"Insufficient disk: need {(total_expected+reserve)/2**30:.1f} GiB, have {free/2**30:.1f} GiB")
+          print(f"NSP expected size: {total_expected/2**30:.2f} GiB; free disk: {free/2**30:.2f} GiB", flush=True)
+
+          merged = os.path.join(out, "Hinokami2-base-v0.nsp")
+          total = 0
+          with open(merged, "wb") as destination:
+              for number in range(1, 101):
+                  item = parts[number]
+                  start = destination.tell()
+                  request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
+                  downloader = MediaIoBaseDownload(destination, request, chunksize=16*1024*1024)
+                  done = False
+                  while not done:
+                      status, done = downloader.next_chunk(num_retries=5)
+                      if status:
+                          print(f"{item['name']}: {int(status.progress()*100)}%", flush=True)
+                  received = destination.tell() - start
+                  expected_size = int(item["size"])
+                  if received != expected_size:
+                      raise SystemExit(f"{item['name']} size mismatch: expected {expected_size}, got {received}")
+                  total += received
+                  print(f"Appended {item['name']}; total {total} bytes", flush=True)
+          if total != total_expected:
+              raise SystemExit(f"Merged NSP size mismatch: {total} != {total_expected}")
+
+          key_item = keys[0]
+          key_path = os.path.join(out, "prod.keys")
+          request = drive.files().get_media(fileId=key_item["id"], supportsAllDrives=True)
+          with open(key_path, "wb") as handle:
+              downloader = MediaIoBaseDownload(handle, request, chunksize=1024*1024)
+              done = False
+              while not done:
+                  _, done = downloader.next_chunk(num_retries=5)
+          if not os.path.getsize(key_path):
+              raise SystemExit("Downloaded prod.keys is empty")
+          print(f"Downloaded merged NSP ({total} bytes) and prod.keys.", flush=True)
+          PYCODE
+
+      - name: Extract RomFS image only (no shader or IPA build)
+        run: |
+          set -euo pipefail
+          NX="dm/tools/nx_extract_bin/nx_extract"
+          NSP="$RUNNER_TEMP/drive/Hinokami2-base-v0.nsp"
+          KEYS="$RUNNER_TEMP/drive/prod.keys"
+          OUT="$RUNNER_TEMP/romfs-extract/v0"
+          LOG="$RUNNER_TEMP/romfs-extract.log"
+          test -x "$NX" || { echo "::error::Committed nx_extract binary is missing or not executable"; exit 1; }
+          test -s "$NSP" && test -s "$KEYS"
+          mkdir -p "$OUT"
+          echo "Starting direct NSP extraction. This does not run shader tools, Xcode, or IPA packaging."
+          df -h "$RUNNER_TEMP"
+          "$NX" "$KEYS" "$NSP" - "$OUT" --romfs-image --app "$GAME_TITLE_ID" 2>&1 | tee "$LOG"
+          IMAGE="$OUT/RomFS.img"
+          test -s "$IMAGE" || { echo "::error::nx_extract did not produce $IMAGE"; exit 1; }
+          echo "RomFS image size:"
+          stat -f "%z bytes" "$IMAGE"
+          shasum -a 256 "$IMAGE"
+          df -h "$RUNNER_TEMP"
+
+      - name: Upload separate RomFS image
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hinokami2-base-v0-RomFS
+          path: ${{ runner.temp }}/romfs-extract/v0/RomFS.img
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
+
+      - name: Remove temporary NSP and extraction files
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/drive" "$RUNNER_TEMP/romfs-extract"
+          echo "Temporary recovery files removed."
+          df -h "$RUNNER_TEMP"
