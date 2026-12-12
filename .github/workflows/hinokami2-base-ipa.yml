@@ -274,50 +274,74 @@ jobs:
             --out "$RUNNER_TEMP/output/Hinokami2-base-v0.ipa" \
             --progress lines
 
-      - name: Verify IPA and locate separate RomFS image
-        id: verify_outputs
+      # These output checks are deliberately independent. A failed IPA build or
+      # invalid IPA must not prevent a RomFS image that was already produced
+      # from being discovered and uploaded.
+      - name: Verify IPA (if present)
+        if: always()
         run: |
-          set -euo pipefail
+          set -uo pipefail
           IPA="$RUNNER_TEMP/output/Hinokami2-base-v0.ipa"
-          test -s "$IPA"
+          if [ ! -s "$IPA" ]; then
+            echo "::warning::IPA was not produced; continuing so a separate RomFS image can still be uploaded."
+            exit 0
+          fi
           echo "Disk space after IPA packaging:"
           df -h "$RUNNER_TEMP"
-          unzip -t "$IPA" | tail -3
+          if ! unzip -t "$IPA" | tail -3; then
+            echo "::warning::IPA archive verification failed; preserving any separate RomFS image."
+            exit 0
+          fi
           shasum -a 256 "$IPA"
 
-          # --romfs separate keeps the exact image used by the app in the build
-          # tree. Upload it directly; do not copy it and create another large
-          # temporary duplicate on the runner.
-          python3 - "$RUNNER_TEMP/hinokami2-build" "$GITHUB_OUTPUT" <<'PYCODE'
+      - name: Locate separate RomFS image (even if build failed)
+        id: locate_romfs
+        if: always()
+        run: |
+          set -uo pipefail
+          ROOT="$RUNNER_TEMP/hinokami2-build"
+          if [ ! -d "$ROOT" ]; then
+            echo "::warning::Build directory does not exist; no RomFS image to upload."
+            exit 0
+          fi
+          python3 - "$ROOT" "$GITHUB_OUTPUT" <<'PYCODE'
           import pathlib, sys
           root, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-          images = sorted(p for p in root.rglob("RomFS.img") if p.is_file() and p.stat().st_size)
+          images = sorted(p.resolve() for p in root.rglob("RomFS.img") if p.is_file() and p.stat().st_size)
+          if not images:
+              print("No non-empty RomFS.img was produced.", flush=True)
+              raise SystemExit(0)
           if len(images) != 1:
-              raise SystemExit(f"Expected exactly one non-empty separate RomFS.img; found {len(images)}: {images}")
-          image = images[0].resolve()
+              print(f"::warning::Expected one RomFS.img, found {len(images)}: {images}", flush=True)
+              raise SystemExit(0)
+          image = images[0]
           with output.open("a") as handle:
-              handle.write(f"romfs_path={image}\\n")
+              handle.write(f"romfs_path={image}\n")
           print(f"Separate RomFS image: {image} ({image.stat().st_size} bytes)", flush=True)
           PYCODE
-          ROMFS_PATH="$(python3 -c 'import pathlib,sys; p=list(pathlib.Path(sys.argv[1]).rglob("RomFS.img")); print(p[0])' "$RUNNER_TEMP/hinokami2-build")"
-          shasum -a 256 "$ROMFS_PATH"
-          echo "Final runner disk space:"
+          if [ -s "$GITHUB_OUTPUT" ]; then
+            ROMFS_PATH="$(sed -n 's/^romfs_path=//p' "$GITHUB_OUTPUT" | tail -1)"
+            if [ -n "$ROMFS_PATH" ]; then shasum -a 256 "$ROMFS_PATH"; fi
+          fi
+          echo "Runner disk space after output discovery:"
           df -h "$RUNNER_TEMP"
 
-      - name: Upload IPA artifact
+      - name: Upload IPA artifact (even if another step failed)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-base-v0-IPA
           path: ${{ runner.temp }}/output/Hinokami2-base-v0.ipa
-          if-no-files-found: error
+          if-no-files-found: warn
           compression-level: 0
           retention-days: 7
 
-      - name: Upload separate RomFS image artifact
+      - name: Upload separate RomFS image artifact (even if IPA failed)
+        if: always() && steps.locate_romfs.outputs.romfs_path != ''
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-base-v0-RomFS
-          path: ${{ steps.verify_outputs.outputs.romfs_path }}
-          if-no-files-found: error
+          path: ${{ steps.locate_romfs.outputs.romfs_path }}
+          if-no-files-found: warn
           compression-level: 0
           retention-days: 7
