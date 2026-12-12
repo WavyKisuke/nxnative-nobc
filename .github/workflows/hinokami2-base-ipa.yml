@@ -253,6 +253,7 @@ jobs:
           printf '%s\n' 'DM_NO_BC_ASTC=all' > "$RUNNER_TEMP/hinokami2-env.txt"
 
       - name: Build unsigned iPhone IPA (base v0 only)
+        id: build_ipa
         env:
           PYTHONUNBUFFERED: "1"
           DM_DELETE_BASE_PACKAGE_BEFORE_IPA: "1"
@@ -311,7 +312,7 @@ jobs:
       # even if IPA validation failed, so a completed package is not lost merely
       # because a later check or the separate RomFS artifact fails.
       - name: Upload IPA artifact
-        if: always()
+        if: always() && steps.build_ipa.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: Hinokami2-base-v0-IPA
