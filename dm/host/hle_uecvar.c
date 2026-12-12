@@ -47,7 +47,8 @@ static void dm_ue_screen_percentage_tick(void) {
     for (int c = 0; c < 2; c++) {
         float cur; float *p = (float *)(uintptr_t)(val + 4 * (uint64_t)c);
         if (!rd((uint64_t)(uintptr_t)p, &cur, sizeof cur) || !isfinite(cur) || fabsf(cur - target) < 0.0001f) continue;
-        dm_guest_write_prepare(p, sizeof *p); __atomic_store_n(p, target, __ATOMIC_RELAXED);
+        uint32_t bits; memcpy(&bits, &target, sizeof bits);
+        dm_guest_write_prepare(p, sizeof *p); __atomic_store_n((uint32_t *)(void *)p, bits, __ATOMIC_RELAXED);
         if (nlog < 4) { nlog++; LOG("main: Unreal r.ScreenPercentage (%s thread) %.3f -> %.3f", c ? "render" : "game", cur, target); }
     }
 }
