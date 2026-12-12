@@ -20,6 +20,46 @@ class ResolutionSetting(unittest.TestCase):
                 self.assertEqual(fps['default'],'60')
                 self.assertEqual(fps['options'],[['30','30 fps'],['60','60 fps']])
 
+
+class UnrealRenderResolutionSetting(unittest.TestCase):
+    def test_only_when_screen_percentage_is_registered_in_main(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(settings.nacp, 'languages', return_value=['en-US']):
+            table = Path(tmp) / 'main.fixups.tsv'
+            for header, shown in (
+                ('# UE_CVAR:r.ScreenPercentage\t0x1234\n', True),
+                ('# UE_CVAR:r.Streaming.PoolSize\t0x5678\n', False),
+                ('', False),
+            ):
+                table.write_text(header)
+                rows = {s['env']: s for s in settings.build('0100AD80208A8000', tmp, 'unused')['settings']}
+                self.assertEqual('DM_UE_SCREEN_PERCENTAGE' in rows, shown)
+                if shown:
+                    self.assertEqual((rows['DM_UE_SCREEN_PERCENTAGE']['kind'],
+                                      rows['DM_UE_SCREEN_PERCENTAGE']['default'],
+                                      rows['DM_UE_SCREEN_PERCENTAGE']['min'],
+                                      rows['DM_UE_SCREEN_PERCENTAGE']['max']),
+                                     ('range', '1.0', 0.5, 1.0))
+
+class UnrealRenderResolutionSetting(unittest.TestCase):
+    def test_only_when_screen_percentage_is_registered_in_main(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(settings.nacp, 'languages', return_value=['en-US']):
+            table = Path(tmp) / 'main.fixups.tsv'
+            for header, shown in (
+                ('# UE_CVAR:r.ScreenPercentage\t0x1234\n', True),
+                ('# UE_CVAR:r.Streaming.PoolSize\t0x5678\n', False),
+                ('', False),
+            ):
+                table.write_text(header)
+                rows = {s['env']: s for s in settings.build('0100AD80208A8000', tmp, 'unused')['settings']}
+                self.assertEqual('DM_UE_SCREEN_PERCENTAGE' in rows, shown)
+                if shown:
+                    self.assertEqual((rows['DM_UE_SCREEN_PERCENTAGE']['kind'],
+                                      rows['DM_UE_SCREEN_PERCENTAGE']['default'],
+                                      rows['DM_UE_SCREEN_PERCENTAGE']['min'],
+                                      rows['DM_UE_SCREEN_PERCENTAGE']['max']),
+                                     ('range', '1.0', 0.5, 1.0))
+
+
 class FrameRateOption(unittest.TestCase):
     def test_variable_rate_requires_verified_clocks(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(settings.nacp, 'languages', return_value=['en-US']):
