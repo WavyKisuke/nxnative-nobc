@@ -21,30 +21,29 @@ uint64_t dm_ue_cvar(const char *name) {
 // value the game sets to the target, whenever the game sets it back; a larger one, or -1 (no pool size: the engine sizes its pool otherwise), stays. The profile key applies on the
 // Mac; on iOS only DM_UE_TEXTURE_POOL turns it on (Documents/env.txt), until an iPhone run shows the memory fits. DM_UE_TEXTURE_POOL=0 leaves the game's value
 static void dm_ue_screen_percentage_tick(void) {
-    static int initialized, percent, nlog; static uint64_t obj_off;
+    static int initialized, nlog; static float target; static uint64_t obj_off;
     if (!initialized) {
         initialized = 1;
         const char *e = getenv("DM_UE_SCREEN_PERCENTAGE");
         if (!e || !*e) return;
-        char *end = NULL; long p = strtol(e, &end, 10);
-        if (end == e || *end || p < 50 || p > 100) {
-            LOG("[RED] main: DM_UE_SCREEN_PERCENTAGE must be 50..100 (got '%s')", e);
+        char *end = NULL; float scale = strtof(e, &end);
+        if (end == e || *end || !isfinite(scale) || scale < 0.5f || scale > 1.0f) {
+            LOG("[RED] main: DM_UE_SCREEN_PERCENTAGE must be 0.50..1.00 (got '%s')", e);
             return;
         }
-        percent = (int)p;
+        target = scale;
         obj_off = dm_ue_cvar("r.ScreenPercentage");
         if (!obj_off) {
-            LOG("[RED] main: Unreal r.ScreenPercentage was not found; render-resolution choice %d%% not applied", percent);
+            LOG("[RED] main: Unreal r.ScreenPercentage was not found; render-resolution choice %.0f%% not applied", target * 100.0f);
             return;
         }
-        LOG("main: Unreal r.ScreenPercentage at main+%#llx set to %d%%", (unsigned long long)obj_off, percent);
+        LOG("main: Unreal r.ScreenPercentage at main+%#llx set to %.0f%%", (unsigned long long)obj_off, target * 100.0f);
     }
     if (!obj_off) return;
     uint8_t *base = NULL;
     for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) base = g_mod[i].base;
     uint64_t val;
     if (!base || !rd((uint64_t)(uintptr_t)(base + obj_off + 0x10), &val, sizeof val) || !val) return;
-    float target = (float)percent / 100.0f;
     for (int c = 0; c < 2; c++) {
         float cur; float *p = (float *)(uintptr_t)(val + 4 * (uint64_t)c);
         if (!rd((uint64_t)(uintptr_t)p, &cur, sizeof cur) || !isfinite(cur) || fabsf(cur - target) < 0.0001f) continue;
