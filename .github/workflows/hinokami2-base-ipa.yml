@@ -140,7 +140,7 @@ jobs:
           keys = []
           for item in entries:
               name = item.get("name", "")
-              match = re.fullmatch(r"Hinokami2\\.part(\\d{3})", name, re.I)
+              match = re.fullmatch(r"Hinokami2\.part(\d{3})", name, re.I)
               if match:
                   number = int(match.group(1))
                   if number in parts_by_number:
