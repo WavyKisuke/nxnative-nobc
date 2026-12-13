@@ -1,0 +1,113 @@
+name: Batman DropDrive Folder Access Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batman-dropdrive-folder-test
+  cancel-in-progress: false
+
+jobs:
+  inspect-folder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch public DropDrive folder page
+        id: fetch
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://dropdrive.rip/f/KN5n3pmc"
+          mkdir -p dropdrive-test
+          echo "Requesting the shared folder page (not downloading game files)..."
+          curl --location --silent --show-error \
+            --retry 2 --retry-delay 3 --max-time 90 \
+            --user-agent "Mozilla/5.0 (compatible; GitHubActions-BatmanFolderTest/1.0)" \
+            --dump-header dropdrive-test/headers.txt \
+            --output dropdrive-test/folder.html \
+            --write-out "HTTP_STATUS=%{http_code}\nFINAL_URL=%{url_effective}\nCONTENT_TYPE=%{content_type}\nDOWNLOAD_SIZE=%{size_download}\n" \
+            "$URL" | tee dropdrive-test/transfer.txt
+
+          STATUS="$(awk -F= '/^HTTP_STATUS=/{print $2}' dropdrive-test/transfer.txt)"
+          BYTES="$(wc -c < dropdrive-test/folder.html | tr -d ' ')"
+          echo "Downloaded HTML bytes: $BYTES"
+
+          if [[ "$STATUS" != "200" ]]; then
+            echo "::error::DropDrive folder page returned HTTP $STATUS"
+            exit 1
+          fi
+          if [[ "$BYTES" -lt 100 ]]; then
+            echo "::error::DropDrive returned an empty or unexpectedly small page"
+            exit 1
+          fi
+
+      - name: Inspect page for folder listing/API clues
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import re
+
+          html = Path("dropdrive-test/folder.html").read_text(errors="replace")
+
+          class Inspect(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.title = False
+                  self.title_text = []
+                  self.scripts = []
+                  self.links = []
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  if tag == "title":
+                      self.title = True
+                  if tag == "script" and attrs.get("src"):
+                      self.scripts.append(attrs["src"])
+                  if tag == "link" and attrs.get("href"):
+                      self.links.append(attrs["href"])
+              def handle_endtag(self, tag):
+                  if tag == "title":
+                      self.title = False
+              def handle_data(self, data):
+                  if self.title:
+                      self.title_text.append(data.strip())
+
+          p = Inspect()
+          p.feed(html)
+          print("PAGE_TITLE:", " ".join(x for x in p.title_text if x) or "(not present)")
+          print("SCRIPT_ASSETS:")
+          for item in p.scripts:
+              print(" -", item)
+          print("LINK_ASSETS:")
+          for item in p.links:
+              print(" -", item)
+
+          # Report likely client-side API route strings without assuming any are usable.
+          routes = sorted(set(re.findall(r"""["']([^"'\\s]{0,100}/api/[^"'\\s]{1,160})["']""", html)))
+          print("API_ROUTE_STRINGS_IN_HTML:")
+          for route in routes[:50]:
+              print(" -", route)
+          print("FOLDER_PAGE_MARKERS:")
+          for marker in ("folder", "files", "download", "share", "application/json"):
+              print(f" - {marker}: {marker.lower() in html.lower()}")
+
+          Path("dropdrive-test/report.txt").write_text(
+              "title=" + (" ".join(x for x in p.title_text if x) or "(not present)") +
+              "\\nhtml_bytes=" + str(len(html.encode())) +
+              "\\nscript_count=" + str(len(p.scripts)) +
+              "\\napi_route_strings=" + str(len(routes)) + "\\n"
+          )
+          PY
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: batman-dropdrive-folder-test
+          path: dropdrive-test/
+          if-no-files-found: warn
+          retention-days: 3
