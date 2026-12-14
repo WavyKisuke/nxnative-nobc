@@ -1,0 +1,257 @@
+name: Batman Arkham Asylum iPhone IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batman-arkham-ipa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Fetch Batman files from Google Drive and build IPA
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      GAME_TITLE_ID: "0100E870163CA000"
+      # Both existing Batman Drive locations are searched recursively.
+      GOOGLE_DRIVE_ROOT_IDS: "1EqS3R2HvxizxKuCW_CkouZH-sXATGGgb,1Eqgn7tmDjbnlU7FK2KXBI4EV39uiHQ5t"
+      DM_NO_BC_ASTC: "all"
+      DMSH_TARGETS: "ios"
+    steps:
+      - name: Check out Batman build source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Restore Batman shader cache
+        id: shader-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/batman-build/0100E870163CA000_build/shader/cache
+            ${{ runner.temp }}/batman-build/0100E870163CA000_build/shader/ios
+          key: batman-arkham-shaders-v1-${{ runner.os }}-xcode27-${{ hashFiles('dm/gfx/tools/dmsh_chain.lock') }}
+          restore-keys: |
+            batman-arkham-shaders-v1-${{ runner.os }}-xcode27-
+
+      - name: Reclaim runner disk space
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf \
+            "$HOME/Library/Developer/Xcode/DerivedData" \
+            "$HOME/Library/Developer/Xcode/Archives" \
+            "$HOME/Library/Developer/Xcode/iOS DeviceSupport" \
+            "$HOME/Library/Developer/Xcode/DocumentationCache" \
+            "$HOME/Library/Developer/CoreSimulator/Devices" \
+            "$HOME/Library/Developer/CoreSimulator/Caches" \
+            "$HOME/Library/Caches/org.swift.swiftpm" \
+            "$HOME/Library/Caches/Homebrew" \
+            "/Library/Developer/CoreSimulator/Profiles/Runtimes" \
+            "/Library/Developer/CoreSimulator/Caches" || true
+          xcrun simctl delete unavailable 2>/dev/null || true
+          brew cleanup -s 2>/dev/null || true
+          df -h /
+
+      - name: Check runner and Xcode
+        run: |
+          set -euo pipefail
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -downloadComponent MetalToolchain
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          brew install python@3.12 xcodegen zstd glslang
+          BASE_PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$BASE_PY" -m venv "$RUNNER_TEMP/batman-venv"
+          PY="$RUNNER_TEMP/batman-venv/bin/python"
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install google-api-python-client google-auth lz4 "capstone>=5,<6" fonttools nsz zbic "backports.zstd; python_version < '3.14'"
+          "$PY" -m pip cache purge || true
+          brew cleanup -s || true
+          echo "PYTHON_BIN=$PY" >> "$GITHUB_ENV"
+          df -h "$RUNNER_TEMP"
+
+      - name: Fetch Batman NSPs and prod.keys from Google Drive
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" - "$RUNNER_TEMP/batman-input" <<'PYCODE'
+          import json, os, re, sys
+          from collections import deque
+          from google.oauth2 import service_account
+          from googleapiclient.discovery import build
+          from googleapiclient.http import MediaIoBaseDownload
+
+          roots = [x.strip() for x in os.environ["GOOGLE_DRIVE_ROOT_IDS"].split(",") if x.strip()]
+          raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")
+          if not roots:
+              raise SystemExit("No Google Drive root folder IDs were configured.")
+          if not raw:
+              raise SystemExit("Missing GitHub Actions secret GOOGLE_SERVICE_ACCOUNT_JSON.")
+          try:
+              info = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              raise SystemExit(f"GOOGLE_SERVICE_ACCOUNT_JSON is invalid JSON: {exc}")
+
+          credentials = service_account.Credentials.from_service_account_info(
+              info, scopes=["https://www.googleapis.com/auth/drive.readonly"]
+          )
+          drive = build("drive", "v3", credentials=credentials, cache_discovery=False)
+
+          # Walk both configured Batman folder trees. Track the parent path so
+          # NSPs in subfolders named Batman are included even without IDs in names.
+          queue = deque((folder_id, "") for folder_id in roots)
+          seen_folders = set()
+          candidates = {}
+          key_files = {}
+          while queue:
+              folder_id, parent_path = queue.popleft()
+              if folder_id in seen_folders:
+                  continue
+              seen_folders.add(folder_id)
+              token = None
+              while True:
+                  response = drive.files().list(
+                      q=f"'{folder_id}' in parents and trashed = false",
+                      pageSize=1000,
+                      pageToken=token,
+                      fields="nextPageToken,files(id,name,size,mimeType)",
+                      supportsAllDrives=True,
+                      includeItemsFromAllDrives=True,
+                  ).execute()
+                  for item in response.get("files", []):
+                      name = item.get("name", "")
+                      mime = item.get("mimeType", "")
+                      path_hint = (parent_path + "/" + name).lower()
+                      if mime == "application/vnd.google-apps.folder":
+                          queue.append((item["id"], path_hint))
+                          continue
+                      if name.lower() == "prod.keys":
+                          key_files[item["id"]] = item
+                          continue
+                      ext = os.path.splitext(name)[1].lower()
+                      is_package = ext in (".nsp", ".nsz")
+                      is_batman = ("batman" in path_hint or
+                                   "0100e870163ca" in name.lower())
+                      if is_package and is_batman:
+                          candidates[item["id"]] = item
+                  token = response.get("nextPageToken")
+                  if not token:
+                      break
+
+          if not candidates:
+              raise SystemExit(
+                  "No Batman NSP/NSZ files found. Expected files under the configured "
+                  "Batman Drive folders, with Batman in the folder/file name or title ID 0100E870163CA."
+              )
+          if len(key_files) != 1:
+              raise SystemExit(f"Expected exactly one prod.keys across the configured Drive folders; found {len(key_files)}")
+
+          base_matches = [f for f in candidates.values()
+                          if "0100e870163ca000" in f["name"].lower()
+                          or ("batman" in f["name"].lower() and
+                              not re.search(r"(update|dlc|patch)", f["name"], re.I))]
+          if len(base_matches) != 1:
+              raise SystemExit(
+                  f"Expected exactly one identifiable Batman base NSP; found {len(base_matches)}. "
+                  "Name the base package with Batman or title ID 0100E870163CA000."
+              )
+
+          out = sys.argv[1]
+          os.makedirs(out, exist_ok=True)
+          def download(item):
+              target = os.path.join(out, item["name"])
+              request = drive.files().get_media(fileId=item["id"], supportsAllDrives=True)
+              with open(target, "wb") as handle:
+                  downloader = MediaIoBaseDownload(handle, request, chunksize=16 * 1024 * 1024)
+                  done = False
+                  while not done:
+                      status, done = downloader.next_chunk(num_retries=5)
+                      if status:
+                          print(f"{item['name']}: {int(status.progress() * 100)}%", flush=True)
+              actual = os.path.getsize(target)
+              expected = int(item.get("size") or 0)
+              if actual <= 0 or (expected and actual != expected):
+                  raise SystemExit(f"Download size mismatch for {item['name']}: Drive={expected}, local={actual}")
+              print(f"Verified {item['name']}: {actual} bytes", flush=True)
+
+          for item in sorted(candidates.values(), key=lambda x: x["name"].lower()):
+              download(item)
+          keys = next(iter(key_files.values()))
+          download(keys)
+          print(f"Downloaded {len(candidates)} Batman package(s) and prod.keys from Google Drive.", flush=True)
+          print("Package inventory:", flush=True)
+          for item in sorted(candidates.values(), key=lambda x: x["name"].lower()):
+              print(f" - {item['name']} ({item.get('size', 'unknown')} bytes)", flush=True)
+          PYCODE
+
+      - name: Prepare Batman runtime environment
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/batman-env.txt" <<'EOF'
+          DM_NO_BC_ASTC=all
+          DM_PSO_MTL4=1
+          EOF
+          mkdir -p "$RUNNER_TEMP/output" "$RUNNER_TEMP/batman-build"
+          find "$RUNNER_TEMP/batman-input" -maxdepth 1 -type f -print
+          df -h "$RUNNER_TEMP"
+
+      - name: Build unsigned Batman iPhone IPA
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -euo pipefail
+          "$PYTHON_BIN" scripts/build_ipa_from_nsp.py \
+            "$RUNNER_TEMP/batman-input" \
+            --keys "$RUNNER_TEMP/batman-input/prod.keys" \
+            --title-id "$GAME_TITLE_ID" \
+            --platform ios \
+            --build-root "$RUNNER_TEMP/batman-build" \
+            --gpu none \
+            --allow-other-metal \
+            --env-file "$RUNNER_TEMP/batman-env.txt" \
+            --romfs separate \
+            --keep-extracted \
+            --out "$RUNNER_TEMP/output/Batman-Arkham-Asylum-iPhone.ipa" \
+            --progress lines
+
+      - name: Save Batman shader cache
+        if: always() && steps.shader-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/batman-build/0100E870163CA000_build/shader/cache
+            ${{ runner.temp }}/batman-build/0100E870163CA000_build/shader/ios
+          key: batman-arkham-shaders-v1-${{ runner.os }}-xcode27-${{ hashFiles('dm/gfx/tools/dmsh_chain.lock') }}
+
+      - name: Verify IPA
+        if: always()
+        run: |
+          set -uo pipefail
+          IPA="$RUNNER_TEMP/output/Batman-Arkham-Asylum-iPhone.ipa"
+          if [ ! -s "$IPA" ]; then
+            echo "::warning::IPA was not produced."
+            exit 0
+          fi
+          unzip -t "$IPA" | tail -3 || true
+          shasum -a 256 "$IPA"
+
+      - name: Upload IPA artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Batman-Arkham-Asylum-iPhone-IPA
+          path: ${{ runner.temp }}/output/Batman-Arkham-Asylum-iPhone.ipa
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 7
