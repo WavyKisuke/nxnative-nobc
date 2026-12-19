@@ -56,10 +56,5 @@ int nvn_bc_decode(uint32_t f, const uint8_t *src, size_t pitch, uint32_t w, uint
         block(f, b, tmp, 4 * bpp);   // blocks at the edge that are not a full 4×4: decode into a temporary block first, then copy the needed part
         for (uint32_t y = 0; y < ch; y++) memcpy(o + y * dpitch, tmp + y * 4 * bpp, cw * bpp);
     }
-    if (f == 0x4d || f == 0x4e)
-        for (uint32_t y = 0; y < h; y++) {
-            uint32_t *p = (uint32_t *)(dst + y * dpitch);
-            for (uint32_t x = 0; x < w; x++) p[x] = 0xFFFF00FF;
-        }
     return 0;
 }

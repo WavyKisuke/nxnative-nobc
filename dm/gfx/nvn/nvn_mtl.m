@@ -5277,6 +5277,23 @@ static int nvn_fmt_bc(uint32_t f) { return f >= 0x41 && f <= 0x50; }   // NVN BC
 static int mtl_fmt_block_bc(MTLPixelFormat f) { return f >= MTLPixelFormatBC1_RGBA && f <= MTLPixelFormatBC7_RGBAUnorm_sRGB; }   // a real BC format (not the decompressed or ASTC stand-in)
 static void tex_tag_format(id<MTLTexture> mt, uint32_t nvn_fmt);   // memory by texture format, below
 static int is_astc4(MTLPixelFormat f) { return f == MTLPixelFormatASTC_4x4_LDR || f == MTLPixelFormatASTC_4x4_sRGB; }
+// The Metal format of a texture ID's NVN format or format view must follow the representation
+// chosen for its base storage on a GPU without BC. An ASTC-backed BC1–3/BC7 texture cannot be
+// viewed as its original BC pixel format (Metal reports it as Invalid); unpacked BC4/5/6H
+// textures must use their R/RG/RGBA16F storage format for the view too.
+static int tex_fmt_to_mtl(const tex_t *t, uint32_t f, uint32_t *pf, uint8_t swz[4]) {
+    int kind = nvn_fmt_to_mtl((int)f, pf, swz);
+    if (!kind || !pf || !*pf || !t || !no_bc() || f < 0x41 || f > 0x50) return kind;
+    uint32_t mapped = 0;
+    if (bc_astc(t, &mapped)) {
+        uint32_t view_pf = 0; int view_kind = 0;
+        if (nvn_bc_astc_fmt(f, &view_pf, &view_kind)) *pf = view_pf;
+    } else {
+        int bpp = 0;
+        if (bc_unpack(f, &mapped, &bpp)) *pf = mapped;
+    }
+    return kind;
+}
 // Metal runs texture atomics only on R32Uint / R32Sint storage, while NVN takes them on any 32-bit format through an R32 image: Ocarina of Time's NDSR upscaler ORs into an RGBA8 target (d17eefaff4f0bc23).
 // Such a texture moves to R32 storage, the same bytes, with its own format as a view for rendering and sampling (tex_upgrade). Not packaged textures: those are the guest's bytes, uploaded
 static int tex_atomic_alias(id<MTLTexture> base) {
@@ -10289,7 +10306,7 @@ static int bcrt_attach(MTLRenderPassAttachmentDescriptor *a, id<MTLTexture> base
                                        side == 1 ? "depth" : "compressed", v->format, (unsigned long)bw, (unsigned long)bh, (unsigned long)spf, g_stat_pass + 1);
     return 1;
 }
-static MTLPixelFormat rt_view_fmt(id<MTLTexture> base, const view_t *v, int has_v) {
+static MTLPixelFormat rt_view_fmt(const tex_t *t, id<MTLTexture> base, const view_t *v, int has_v) {
     MTLPixelFormat spf;
     if (has_v && bcrt_view(base, v, &spf)) return spf;
     if (base && mtl_fmt_block(base.pixelFormat)) {
@@ -10299,7 +10316,7 @@ static MTLPixelFormat rt_view_fmt(id<MTLTexture> base, const view_t *v, int has_
     }
     if (!base || !has_v || !v->set_format) return base.pixelFormat;
     uint32_t pf = 0; uint8_t swz[4];
-    if (!nvn_fmt_to_mtl(v->format, &pf, swz) || !pf || pf == (uint32_t)base.pixelFormat) return base.pixelFormat;
+    if (!tex_fmt_to_mtl(t, v->format, &pf, swz) || !pf || pf == (uint32_t)base.pixelFormat) return base.pixelFormat;
     if (tex_need_pfv(base.pixelFormat, (MTLPixelFormat)pf) && !(base.usage & MTLTextureUsagePixelFormatView)) return base.pixelFormat;
     return (MTLPixelFormat)pf;
 }
@@ -10404,7 +10421,7 @@ static int rtv_bad_serial(uint64_t s) { for (unsigned i = 0; i < MIN(g_rtv_bad_n
 // views must, the texture is single-sample and of a plain colour format (mtl_pf_bytes: no depth, no compressed format), and neither the pair nor the texture was refused before
 static int rtv_upgradable(const tex_t *t, id<MTLTexture> base, const view_t *v, MTLPixelFormat *want) {
     uint32_t pf = 0; uint8_t swz[4];
-    if (!base || !v->set_format || !nvn_fmt_to_mtl(v->format, &pf, swz) || !pf || !tex_need_pfv(base.pixelFormat, (MTLPixelFormat)pf) || (base.usage & MTLTextureUsagePixelFormatView)) return 0;
+    if (!base || !v->set_format || !tex_fmt_to_mtl(t, v->format, &pf, swz) || !pf || !tex_need_pfv(base.pixelFormat, (MTLPixelFormat)pf) || (base.usage & MTLTextureUsagePixelFormatView)) return 0;
     size_t n = mtl_pf_bytes(base.pixelFormat);
     if (!n || n != mtl_pf_bytes((MTLPixelFormat)pf) || base.sampleCount != 1 || rtv_bad_pair(base.pixelFormat, (MTLPixelFormat)pf) || rtv_bad_serial(t->serial)) return 0;
     *want = (MTLPixelFormat)pf; return 1;
@@ -10430,7 +10447,7 @@ static void rt_view_upgrade_all(int clear_only, uint8_t dup_omit) {
 static MTLPixelFormat rt_view_fmt_predict(const tex_t *t, id<MTLTexture> base, const view_t *v, int has_v) {
     MTLPixelFormat want;
     if (has_v && rtv_upgradable(t, base, v, &want)) return pso_color_valid((uint32_t)want) ? want : MTLPixelFormatInvalid;
-    MTLPixelFormat pf = rt_view_fmt(base, v, has_v);
+    MTLPixelFormat pf = rt_view_fmt(t, base, v, has_v);
     return pso_color_valid((uint32_t)pf) ? pf : MTLPixelFormatInvalid;
 }
 static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const view_t *v, int has_v, int is_color) {
@@ -10446,7 +10463,7 @@ static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const v
     a.texture = base;
     if (has_v && v->set_levels) a.level = v->base_level;
     if (has_v && v->set_layers) { if (t->d.target == 2) a.depthPlane = v->min_layer; else a.slice = v->min_layer; }
-    if (base && mtl_fmt_block(base.pixelFormat)) { if (!bcrt_attach(a, base, v, has_v)) { rt_view_fmt(base, v, has_v); a.texture = nil; } return; }   // compressed formats: a shadow or nothing (see rt_view_fmt)
+    if (base && mtl_fmt_block(base.pixelFormat)) { if (!bcrt_attach(a, base, v, has_v)) { rt_view_fmt(t, base, v, has_v); a.texture = nil; } return; }   // compressed formats: a shadow or nothing (see rt_view_fmt)
     if (base && mtl_fmt_depth(base.pixelFormat) && is_color) {   // a depth texture on a colour slot: draw through a colour shadow, else omit (never leave a depth format on colorAttachments[i], #3462)
         if (!bcrt_attach(a, base, v, has_v)) {
             RED_ONCE(182, "color render target is a depth/stencil texture (Metal format %lu %lux%lu layers %lu, view format change %d -> NVN %#x): not attached; draws to this attachment are lost",
@@ -10459,13 +10476,13 @@ static void attach(MTLRenderPassAttachmentDescriptor *a, const tex_t *t, const v
     // attaching the base texture instead stored the linear values as they were and the whole picture came out dark (every value decoded from sRGB once more, on the Mac and the iPhone). The view lives until this submission completes
     if (base && has_v && v->set_format) {
         base = rt_view_upgrade(t, base, v); a.texture = base;
-        MTLPixelFormat pf = rt_view_fmt(base, v, has_v);
+        MTLPixelFormat pf = rt_view_fmt(t, base, v, has_v);
         if (pf != base.pixelFormat && (!is_color || pso_color_valid((uint32_t)pf))) {
             id<MTLTexture> vw = [base newTextureViewWithPixelFormat:pf];
             if (vw) { a.texture = vw; defer_obj_unref(vw); }
             else { RED_ONCE(67, "cannot create the render target view: format %#x (base texture Metal format %lu)", v->format, (unsigned long)base.pixelFormat); rtv_note_bad_pair(base.pixelFormat, pf); }
         } else { uint32_t want = 0; uint8_t swz[4];
-            if (nvn_fmt_to_mtl(v->format, &want, swz) && want && want != (uint32_t)base.pixelFormat)
+            if (tex_fmt_to_mtl(t, v->format, &want, swz) && want && want != (uint32_t)base.pixelFormat)
                 RED_ONCE(68, "render target view format %#x cannot be attached (base texture Metal format %lu was created without the format-view usage): drawing in the base format", v->format, (unsigned long)base.pixelFormat); }
     }
     if (is_color && a.texture && !pso_color_valid((uint32_t)a.texture.pixelFormat)) a.texture = nil;
@@ -12995,7 +13012,7 @@ static void treg_pkg_stamp(treg_t *rp, id<MTLTexture> base) {
 static int treg_swizzle(const treg_t *r, MTLPixelFormat base_pf, int in_place, uint8_t sw[4], uint32_t *view_pf) {
     uint8_t fsw[4]; int need_sw = 0; *view_pf = 0;
     sw[0] = MTLTextureSwizzleRed; sw[1] = MTLTextureSwizzleGreen; sw[2] = MTLTextureSwizzleBlue; sw[3] = MTLTextureSwizzleAlpha;
-    if (!(r->has_v && r->v.set_format && nvn_fmt_to_mtl(r->v.format, view_pf, fsw) && *view_pf)) nvn_fmt_to_mtl(r->t.d.format, NULL, fsw);
+    if (!(r->has_v && r->v.set_format && tex_fmt_to_mtl(&r->t, r->v.format, view_pf, fsw) && *view_pf)) nvn_fmt_to_mtl(r->t.d.format, NULL, fsw);
     if (!in_place) for (int c = 0; c < 4; c++) if (fsw[c] >= MTLTextureSwizzleRed) fsw[c] = (uint8_t)(MTLTextureSwizzleRed + c);
     // Metal cannot cast a depth texture to its single-channel colour equivalent. Use the same depth storage,
     // but present (R, 0, 0, 1) to the NVN swizzle: a float shader reading Metal depth can see depth in G and B too.
@@ -19722,7 +19739,7 @@ static int stand_make_(int id_) {
         if (!stand_span(t, s0 + y, sh.l0, &lo, &hi)) return 0;
         if (!nvn_sparse_mapped(t->pool, (uint64_t)(uintptr_t)t->mem + lo, hi - lo)) { g_stand_sparse_unmapped++; r->stand_no = STAND_WAIT; return 0; } }
     uint32_t pf = 0, view_pf = 0; uint8_t sw[4];
-    if (!nvn_fmt_to_mtl(t->d.format, &pf, NULL) || !pf) return 0;
+    if (!tex_fmt_to_mtl(t, (uint32_t)t->d.format, &pf, NULL) || !pf) return 0;
     int need_sw = treg_swizzle(r, (MTLPixelFormat)pf, 0, sw, &view_pf);
     if (view_pf && view_pf != pf) { if (tex_need_pfv((MTLPixelFormat)pf, (MTLPixelFormat)view_pf)) return 0; pf = view_pf; }   // the sRGB or linear twin holds the same bytes; another format is a view the stand-in does not make
     MTLTextureDescriptor *d = [MTLTextureDescriptor new];
@@ -20562,8 +20579,8 @@ static int img_pool_matches(const treg_t *r, const nvn_rbind *b) {
     if (!explicit_image && (!img_pool_implicit(&r->t) || tex_from_storage(&r->t))) return 0;
 
     uint32_t base_pf = 0, view_pf = 0;
-    if (!nvn_fmt_to_mtl(r->t.d.format, &base_pf, NULL)) return 0;
-    if (r->has_v && r->v.set_format && !nvn_fmt_to_mtl(r->v.format, &view_pf, NULL)) return 0;
+    if (!tex_fmt_to_mtl(&r->t, (uint32_t)r->t.d.format, &base_pf, NULL)) return 0;
+    if (r->has_v && r->v.set_format && !tex_fmt_to_mtl(&r->t, r->v.format, &view_pf, NULL)) return 0;
     MTLPixelFormat pf = (MTLPixelFormat)(view_pf ? view_pf : base_pf);
     if (b->atom == 2) return pf == MTLPixelFormatRG32Uint && dev_atomic64();
     return pf == (b->dpf == NVN_DPF_SINT ? MTLPixelFormatR32Sint : MTLPixelFormatR32Uint);
@@ -28320,8 +28337,15 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         id<MTLBuffer> tb = [g_dev newBufferWithLength:aimg * nz ?: 16 options:MTLResourceStorageModeShared];
         for (int z = 0; z < nz; z++) nvn_bc2astc((uint32_t)c->tex->d.format, src + mo + z * img, row, c->r.width, c->r.height, (uint8_t *)tb.contents + z * aimg, ap);
         res_add(tb);
+        int fam_full = !c->r.xoffset && !c->r.yoffset && (NSUInteger)c->r.width == MAX(t.width >> level, 1ul) && (NSUInteger)c->r.height == MAX(t.height >> level, 1ul);
+        fam_prepare_write(t, fam_full);
         id<MTL4ComputeCommandEncoder> b = blit();
         for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * aimg, ap, aimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
+        // Match the common buffer→texture completion path: a BC/ASTC host texture cannot be
+        // mirrored back as BC storage, but compressed aliases and uncompressed aliases still
+        // need their follow-up write notifications after the Metal copy has been encoded.
+        if (paired) bcp_after_to(c->tex, &pair, level, layer0 + (unsigned)c->r.zoffset, &c->r);
+        if (level == 0) ua_note_write(c->tex, t, 0, 0);
         defer_obj_release(tb);
         return;
     }
@@ -28332,9 +28356,13 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         id<MTLBuffer> tb = [g_dev newBufferWithLength:uimg * nz ?: 16 options:MTLResourceStorageModeShared];
         for (int z = 0; z < nz; z++) nvn_bc_decode(c->tex->d.format, src + mo + z * img, row, c->r.width, c->r.height, (uint8_t *)tb.contents + z * uimg, up);
         res_add(tb);
+        int fam_full = !c->r.xoffset && !c->r.yoffset && (NSUInteger)c->r.width == MAX(t.width >> level, 1ul) && (NSUInteger)c->r.height == MAX(t.height >> level, 1ul);
+        fam_prepare_write(t, fam_full);
         id<MTL4ComputeCommandEncoder> b = blit();
         if (is3d) enc_b_copy_buffer_texture(b, tb, 0, up, uimg, MTLSizeMake(c->r.width, c->r.height, nz), t, 0, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, c->r.zoffset));
         else for (int z = 0; z < nz; z++) enc_b_copy_buffer_texture(b, tb, z * uimg, up, uimg, MTLSizeMake(c->r.width, c->r.height, 1), t, layer0 + c->r.zoffset + z, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, 0));
+        if (paired) bcp_after_to(c->tex, &pair, level, layer0 + (unsigned)c->r.zoffset, &c->r);
+        if (level == 0) ua_note_write(c->tex, t, 0, 0);
         defer_obj_release(tb);   // Release after this submit has finished running (and remove from residency)
         return;
     }
@@ -30229,7 +30257,7 @@ static void clear_tex(const p_clear_tex *c) {
         t = tex_upgrade(c->tex, t, MTLTextureUsageRenderTarget, t.pixelFormat);   // a clear of a texture made without render-target use (packaged): give it that use
     if (c->has_view && c->view.set_format) {   // View with changed format: the clear value is interpreted in the view format (all 5 of the game's calls are the ui version with an integer view), and the clear is done on a view of the same format
         uint32_t vpf = 0; uint8_t swz[4];
-        if (!nvn_fmt_to_mtl(c->view.format, &vpf, swz) || !vpf) { RED_ONCE(42, "texture clear view format %#x has no equivalent", c->view.format); return; }
+        if (!tex_fmt_to_mtl(c->tex, c->view.format, &vpf, swz) || !vpf) { RED_ONCE(42, "texture clear view format %#x has no equivalent", c->view.format); return; }
         if (tex_need_pfv(t.pixelFormat, (MTLPixelFormat)vpf) && !(t.usage & MTLTextureUsagePixelFormatView)) t = tex_upgrade_pfv(c->tex, t, (MTLPixelFormat)vpf);
         if (tex_need_pfv(t.pixelFormat, (MTLPixelFormat)vpf)) {
             id<MTLTexture> v = [t newTextureViewWithPixelFormat:(MTLPixelFormat)vpf];
