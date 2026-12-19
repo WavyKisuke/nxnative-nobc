@@ -39,11 +39,13 @@ class Smolv(unittest.TestCase):
 @unittest.skipUnless(zstandard, 'needs the zstandard module')
 class GodotCache(unittest.TestCase):
     def cache(self, *stages, junk=b''):   # a cache file: the header, then each stage as a zstd frame between other bytes
+        assert zstandard is not None
         out = b'GDSC' + struct.pack('<II', 3, len(stages)) + junk
         for s in stages: out += struct.pack('<I', len(s)) + zstandard.ZstdCompressor().compress(s) + b'\0\0\0'
         return out
 
     def test_smolv_and_plain_stages_are_found_and_chance_matches_are_dropped(self):
+        assert zstandard is not None
         a, b = (base64.b64decode(x) for _, x in FIXTURES)
         plain = smolv.decode(b)
         data = self.cache(a, plain, b'not a shader', junk=zstandard.MAGIC_NUMBER.to_bytes(4, 'little') if hasattr(zstandard, 'MAGIC_NUMBER') else b'\x28\xb5\x2f\xfd')

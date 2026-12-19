@@ -31,7 +31,16 @@ def scan():
         if not path.is_file(): continue
         text = path.read_text(errors='replace')
         if p.endswith('.md'):
-            for n in set(re.findall(r'`(' + NAME + r')', text)): docs.setdefault(n, set()).add(p)
+            # Historical mentions are useful documentation, not claims that a removed switch still works.
+            # Keep checking only mentions that describe a live environment switch.
+            for line in text.splitlines():
+                historical = re.search(
+                    r'\b(?:removed|gone|never on main|not on main|not an environment switch|compile-time macro|profile macro|replaced|former|legacy|capture-only|was set|undefined)\b',
+                    line, re.I,
+                )
+                if historical: continue
+                for n in set(re.findall(r'`(' + NAME + r')', line)):
+                    docs.setdefault(n, set()).add(p)
             continue
         if not p.endswith(CODE) and not p.startswith('scripts/'): continue
         # names the code defines as preprocessor macros (the generated profile header's DM_GAME_*, host constants) are not switches, unless something also reads

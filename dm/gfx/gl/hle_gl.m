@@ -22,6 +22,7 @@
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/host_msl.h"
 #include "gl_aliases.h"
+#include "../tex/nvn_bcdec.h"
 #import <Metal/Metal.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
@@ -735,13 +736,14 @@ enum { K_COL, K_DEPTH, K_DS, K_BLOCK };
 typedef struct { MTLPixelFormat pf; uint8_t bytes, bw, bh, kind; MTLTextureSwizzleChannels swz; const char *name; } fmt_t;
 #define SWZ(r, g, b, a) {MTLTextureSwizzle##r, MTLTextureSwizzle##g, MTLTextureSwizzle##b, MTLTextureSwizzle##a}
 #define SW0 SWZ(Red, Green, Blue, Alpha)
-enum { F_RGBA8, F_BGRA8, F_SRGBA8, F_R8, F_RG8, F_L8, F_A8, F_LA8, F_RGBA16F, F_RGBA32F, F_R16F, F_RG16F, F_R32F, F_RG32F, F_RG11B10F, F_RGB10A2, F_RGBA16,
+enum { F_RGBA8, F_BGRA8, F_SRGBA8, F_R8, F_RG8, F_R8S, F_RG8S, F_L8, F_A8, F_LA8, F_RGBA16F, F_RGBA32F, F_R16F, F_RG16F, F_R32F, F_RG32F, F_RG11B10F, F_RGB10A2, F_RGBA16,
        F_D16, F_D32F, F_D32FS8, F_S8, F_BC1_RGB, F_BC1, F_BC2, F_BC3, F_BC1_SRGB, F_BC2_SRGB, F_BC3_SRGB, F_BC4, F_BC4S, F_BC5, F_BC5S, F_BC7, F_BC7_SRGB, F_BC6S, F_BC6U,
        F_ASTC4, F_ASTC4_SRGB, F_R16UI, F_RG32UI, F_RGBA32UI, F_RG16, F_N };
 static const fmt_t g_fmt[F_N] = {
     [F_RGBA8] = {MTLPixelFormatRGBA8Unorm, 4, 1, 1, K_COL, SW0, "RGBA8"}, [F_BGRA8] = {MTLPixelFormatBGRA8Unorm, 4, 1, 1, K_COL, SW0, "BGRA8"},
     [F_SRGBA8] = {MTLPixelFormatRGBA8Unorm_sRGB, 4, 1, 1, K_COL, SW0, "SRGB8_ALPHA8"},
     [F_R8] = {MTLPixelFormatR8Unorm, 1, 1, 1, K_COL, SW0, "R8"}, [F_RG8] = {MTLPixelFormatRG8Unorm, 2, 1, 1, K_COL, SW0, "RG8"},
+    [F_R8S] = {MTLPixelFormatR8Snorm, 1, 1, 1, K_COL, SW0, "R8_SNORM"}, [F_RG8S] = {MTLPixelFormatRG8Snorm, 2, 1, 1, K_COL, SW0, "RG8_SNORM"},
     [F_RG16] = {MTLPixelFormatRG16Unorm, 4, 1, 1, K_COL, SW0, "RG16"},
     [F_L8] = {MTLPixelFormatR8Unorm, 1, 1, 1, K_COL, SWZ(Red, Red, Red, One), "LUMINANCE"}, [F_A8] = {MTLPixelFormatR8Unorm, 1, 1, 1, K_COL, SWZ(Zero, Zero, Zero, Red), "ALPHA"},
     [F_LA8] = {MTLPixelFormatRG8Unorm, 2, 1, 1, K_COL, SWZ(Red, Red, Red, Green), "LUMINANCE_ALPHA"},
@@ -3015,6 +3017,56 @@ static int unpack_resolve(const void *p, size_t need, const void **out) {
 typedef struct { GLenum target; GLint level, ifmt, x, y; GLsizei w, h; GLenum format, type; const void *pixels; GLsizei size; int sub, compressed, dsa; GLuint tex_name; } teximg_args;
 static void teximg_impl(const teximg_args *a) __attribute__((used));
 BIGSTUB(teximg_impl);
+// OpenGL BC uploads on iOS are decoded before Metal texture creation. Some A14 Metal
+// devices can report broad BC-compression support while individual BC pixel formats (notably
+// BC3) still fail texture creation with an invalid pixelFormat. Do not use that broad capability
+// bit as the gate on iOS; retain the hardware-compressed path on macOS when it is supported.
+static int gl_bc_fallback_required(void) {
+#if TARGET_OS_IPHONE
+    return 1;
+#else
+    // Test devices and older Metal implementations may not expose this optional selector.
+    // Treat an absent capability query as requiring the safe decoded path.
+    return !g_dev || ![g_dev respondsToSelector:@selector(supportsBCTextureCompression)] ||
+           ![g_dev supportsBCTextureCompression];
+#endif
+}
+static int gl_bc_unpack_info(int f, uint32_t *nvn_fmt, int *block_bytes, int *out_fmt) {
+    switch (f) {
+        case F_BC1_RGB: *nvn_fmt = 0x41; *block_bytes = 8; *out_fmt = F_RGBA8; return 1;
+        case F_BC1: *nvn_fmt = 0x42; *block_bytes = 8; *out_fmt = F_RGBA8; return 1;
+        case F_BC2: *nvn_fmt = 0x43; *block_bytes = 16; *out_fmt = F_RGBA8; return 1;
+        case F_BC3: *nvn_fmt = 0x44; *block_bytes = 16; *out_fmt = F_RGBA8; return 1;
+        case F_BC1_SRGB: *nvn_fmt = 0x45; *block_bytes = 8; *out_fmt = F_SRGBA8; return 1;
+        case F_BC2_SRGB: *nvn_fmt = 0x47; *block_bytes = 16; *out_fmt = F_SRGBA8; return 1;
+        case F_BC3_SRGB: *nvn_fmt = 0x48; *block_bytes = 16; *out_fmt = F_SRGBA8; return 1;
+        case F_BC4: *nvn_fmt = 0x49; *block_bytes = 8; *out_fmt = F_R8; return 1;
+        case F_BC4S: *nvn_fmt = 0x4a; *block_bytes = 8; *out_fmt = F_R8S; return 1;
+        case F_BC5: *nvn_fmt = 0x4b; *block_bytes = 16; *out_fmt = F_RG8; return 1;
+        case F_BC5S: *nvn_fmt = 0x4c; *block_bytes = 16; *out_fmt = F_RG8S; return 1;
+        case F_BC7: *nvn_fmt = 0x4d; *block_bytes = 16; *out_fmt = F_RGBA8; return 1;
+        case F_BC7_SRGB: *nvn_fmt = 0x4e; *block_bytes = 16; *out_fmt = F_SRGBA8; return 1;
+        case F_BC6S: *nvn_fmt = 0x4f; *block_bytes = 16; *out_fmt = F_RGBA16F; return 1;
+        case F_BC6U: *nvn_fmt = 0x50; *block_bytes = 16; *out_fmt = F_RGBA16F; return 1;
+        default: return 0;
+    }
+}
+static void *gl_bc_unpack_pixels(const void *src, uint32_t w, uint32_t h, uint32_t nvn_fmt, int block_bytes, int src_fmt, int out_fmt, size_t *pitch_out) {
+    size_t dp = fmt_pitch(out_fmt, w);
+    uint8_t *dst = zalloc(dp * h + 1);
+    *pitch_out = dp;
+    if (!src) return dst;
+    size_t sp = (size_t)((w + 3) / 4) * (size_t)block_bytes;
+    if (nvn_bc_decode(nvn_fmt, src, sp, w, h, dst, dp) != 0) {
+        free(dst);
+        return NULL;
+    }
+    // GL's RGB DXT1 variant has no one-bit alpha channel: force opaque alpha even
+    // for blocks whose DXT1 colour endpoints select the transparent mode.
+    if (src_fmt == F_BC1_RGB) for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++) dst[(size_t)y * dp + (size_t)x * 4 + 3] = 255;
+    return dst;
+}
 static void teximg_impl(const teximg_args *a) {
     @autoreleasepool {
         if (a->sub) {
@@ -3048,19 +3100,39 @@ static void teximg_impl(const teximg_args *a) {
         int cv, f = fmt_pick(a->ifmt, a->format, a->type, &cv);
         if (f < 0) { static GLint seen[16]; static int n; int k = 0; for (int i = 0; i < n; i++) k |= seen[i] == a->ifmt; if (!k && n < 16) { seen[n++] = a->ifmt; GLOG("[RED] texture internal format %#x (format %#x, type %#x) not mapped", a->ifmt, a->format, a->type); } return; }
         const void *src = a->pixels;
+        size_t pitch = 0;
+        void *conv = NULL;
+        uint32_t bc_nvn_fmt = 0; int bc_block_bytes = 0, bc_out_fmt = -1;
+        int bc_fallback = a->compressed && gl_bc_fallback_required() &&
+                          gl_bc_unpack_info(f, &bc_nvn_fmt, &bc_block_bytes, &bc_out_fmt);
         if (a->compressed) {
-            size_t need = fmt_pitch(f, a->w) * fmt_rows(f, a->h);
-            if (g_fmt[f].kind != K_BLOCK || (size_t)a->size < need) { RED1("glCompressedTexImage2D: %d bytes for %dx%d %s (%zu expected)", a->size, a->w, a->h, g_fmt[f].name, need); return; }
+            size_t need;
+            if (bc_fallback) {
+                need = (size_t)((a->w + 3) / 4) * (size_t)((a->h + 3) / 4) * (size_t)bc_block_bytes;
+            } else {
+                need = fmt_pitch(f, a->w) * fmt_rows(f, a->h);
+                if (g_fmt[f].kind != K_BLOCK) { gl_error(GL_INVALID_ENUM); return; }
+            }
+            if ((size_t)a->size < need) { RED1("glCompressedTexImage2D: %d bytes for %dx%d %s (%zu expected)", a->size, a->w, a->h, g_fmt[f].name, need); return; }
             if (!unpack_resolve(a->pixels, need, &src)) return;
-        } else if (cv != CV_NONE) {
-            size_t need = unpack_layout(a->w, a->h, a->format, a->type, f, cv, NULL, NULL, NULL);
-            if (!unpack_resolve(a->pixels, need, &src)) return;
+            if (bc_fallback) {
+                int source_fmt = f;
+                conv = gl_bc_unpack_pixels(src, a->w, a->h, bc_nvn_fmt, bc_block_bytes, source_fmt, bc_out_fmt, &pitch);
+                if (!conv) { RED1("BC texture decode failed for %dx%d %s", a->w, a->h, g_fmt[source_fmt].name); return; }
+                f = bc_out_fmt;
+                GLOG("A14 GL texture fallback: decoded %s %dx%d to %s", g_fmt[source_fmt].name, a->w, a->h, g_fmt[f].name);
+            } else {
+                conv = pixels_convert(src, a->w, a->h, 0, 0, f, CV_COPY, &pitch);
+            }
+        } else {
+            if (cv != CV_NONE) {
+                size_t need = unpack_layout(a->w, a->h, a->format, a->type, f, cv, NULL, NULL, NULL);
+                if (!unpack_resolve(a->pixels, need, &src)) return;
+            }
+            if (cv == CV_NONE && (src || S.unpack_buf.obj)) { RED1("texture data of format %#x type %#x into %s not converted (zeros)", a->format, a->type, g_fmt[f].name); }
+            if (cv == CV_INDEX && !S.color_table) RED1("colour-index texture data with GL_COLOR_TABLE disabled");
+            conv = pixels_convert(cv == CV_NONE ? NULL : src, a->w, a->h, a->format, a->type, f, cv, &pitch);
         }
-        if (cv == CV_NONE && (src || S.unpack_buf.obj)) { RED1("texture data of format %#x type %#x into %s not converted (zeros)", a->format, a->type, g_fmt[f].name); }
-        if (cv == CV_INDEX && !S.color_table) RED1("colour-index texture data with GL_COLOR_TABLE disabled");
-        size_t pitch; void *conv;
-        if (a->compressed) conv = pixels_convert(src, a->w, a->h, 0, 0, f, CV_COPY, &pitch);
-        else conv = pixels_convert(cv == CV_NONE ? NULL : src, a->w, a->h, a->format, a->type, f, cv, &pitch);
         tex_t *t = a->dsa ? tex_of(a->tex_name) : tex_image_bound(a->target);
         tex_image(t, a->target, a->level, a->ifmt, f, a->w, a->h, 1, src || a->compressed ? conv : (free(conv), (void *)NULL), pitch);
     }
@@ -3113,6 +3185,17 @@ static int tex_unsized_ifmt(GLenum ifmt) {
 }
 static void tex_storage_set(tex_t *t, GLsizei levels, GLenum ifmt, int f, GLsizei w, GLsizei h, GLsizei d) {
     if (t->made || t->defined) tex_drop(t);
+    // Immutable compressed storage has no pixel payload to decode yet. On devices
+    // without BC support, allocate the decoded RGBA format up front so subsequent
+    // glCompressedTexSubImage* calls decode into the same format instead of letting
+    // tex_make pass an unsupported BC MTLPixelFormat to Metal (e.g. BC3 = 134).
+    if (gl_bc_fallback_required()) {
+        uint32_t nvn_fmt = 0; int block_bytes = 0, out_fmt = -1;
+        if (gl_bc_unpack_info(f, &nvn_fmt, &block_bytes, &out_fmt)) {
+            GLOG("immutable storage fallback: %s -> %s", g_fmt[f].name, g_fmt[out_fmt].name);
+            f = out_fmt;
+        }
+    }
     t->fmt = f; t->ifmt = ifmt; t->w = w; t->h = h; t->d = d; t->slevels = levels; t->smp_dirty = 1;
 }
 static void tex_storage(GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h, GLsizei d) {
@@ -3295,54 +3378,99 @@ static void compressed_impl(const compressed_args *a) {
         int arr = target == GL_TEXTURE_2D_ARRAY, cube = target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z;
         if (a->dims == 3 && !arr) { RED1("glCompressedTex%sImage3D target %#x not implemented (2D arrays only)", sub, target); return; }
         if (a->dims == 2 && target != GL_TEXTURE_2D && !cube) { gl_error(GL_INVALID_ENUM); return; }
-        int face = cube ? (int)(target - GL_TEXTURE_CUBE_MAP_POSITIVE_X) : 0;   // the pending level's face (an array keeps all its layers in face 0)
+        int face = cube ? (int)(target - GL_TEXTURE_CUBE_MAP_POSITIVE_X) : 0;
         if (a->level < 0 || a->level >= MAXLV || a->w < 0 || a->h < 0 || a->d < 0 || a->size < 0 || a->border ||
             (uint32_t)a->w > (16384u >> a->level) || (uint32_t)a->h > (16384u >> a->level) || a->d > 2048) { gl_error(GL_INVALID_VALUE); return; }
         int cv, f = fmt_pick(a->format, 0, 0, &cv);
         if (f < 0) { RED1("glCompressedTex%sImage%dD format %#x not mapped", sub, a->dims, a->format); return; }
-        if (g_fmt[f].kind != K_BLOCK) { gl_error(GL_INVALID_ENUM); return; }   // not a compressed format
-        size_t pitch = fmt_pitch(f, a->w), rows = fmt_rows(f, a->h);
+        int source_fmt = f, bc_block_bytes = 0, bc_out_fmt = -1;
+        uint32_t bc_nvn_fmt = 0;
+        int bc_fallback = gl_bc_fallback_required() &&
+                          gl_bc_unpack_info(source_fmt, &bc_nvn_fmt, &bc_block_bytes, &bc_out_fmt);
+        if (bc_fallback) f = bc_out_fmt;
+        else if (g_fmt[f].kind != K_BLOCK) { gl_error(GL_INVALID_ENUM); return; }
+
+        size_t source_pitch = bc_fallback ? (size_t)((a->w + 3) / 4) * (size_t)bc_block_bytes : fmt_pitch(f, a->w);
+        size_t source_rows = bc_fallback ? (size_t)((a->h + 3) / 4) : fmt_rows(f, a->h);
+        if (source_rows && source_pitch > SIZE_MAX / source_rows) { gl_error(GL_INVALID_VALUE); return; }
+        size_t source_layer = source_pitch * source_rows;
+        size_t pitch = bc_fallback ? fmt_pitch(f, a->w) : source_pitch;
+        size_t rows = bc_fallback ? (size_t)a->h : source_rows;
         if (rows && pitch > SIZE_MAX / rows) { gl_error(GL_INVALID_VALUE); return; }
         size_t layer = pitch * rows;
-        if (a->d && layer > SIZE_MAX / (uint32_t)a->d) { gl_error(GL_INVALID_VALUE); return; }
-        // the byte count must match the data given; an allocation with no data has no bytes to count, whatever size it names
-        if ((a->data || S.unpack_buf.obj) && layer * a->d != (size_t)a->size) { gl_error(GL_INVALID_VALUE); return; }
+        if (a->d && source_layer > SIZE_MAX / (uint32_t)a->d) { gl_error(GL_INVALID_VALUE); return; }
+        if ((a->data || S.unpack_buf.obj) && source_layer * (size_t)a->d != (size_t)a->size) { gl_error(GL_INVALID_VALUE); return; }
         const void *data = a->data;
         if (S.unpack_buf.obj && !unpack_resolve(a->data, (size_t)a->size, &data)) return;
         if (!a->dsa) t = bound_tex(target);
         if (!t) { gl_error(GL_INVALID_OPERATION); return; }
+
         if (!a->sub) {
             if (t->slevels) { gl_error(GL_INVALID_OPERATION); return; }
-            // All levels in a complete array have the same layer count.
             if (a->level && (t->made || t->defined) && (t->d != (uint32_t)a->d || t->fmt != f ||
                 umax(1, t->w >> a->level) != (uint32_t)a->w || umax(1, t->h >> a->level) != (uint32_t)a->h)) { gl_error(GL_INVALID_OPERATION); return; }
             void *copy = NULL;
-            if (data && a->size) { copy = zalloc((size_t)a->size); memcpy(copy, data, (size_t)a->size); }
+            if (data && a->size) {
+                if (bc_fallback) {
+                    copy = zalloc(layer * (size_t)a->d);
+                    for (GLsizei k = 0; k < a->d; k++) {
+                        void *decoded = gl_bc_unpack_pixels((const uint8_t *)data + (size_t)k * source_layer, a->w, a->h,
+                                                             bc_nvn_fmt, bc_block_bytes, source_fmt, f, &pitch);
+                        if (!decoded) { free(copy); RED1("BC texture decode failed for %dx%d %s", a->w, a->h, g_fmt[source_fmt].name); return; }
+                        memcpy((uint8_t *)copy + (size_t)k * layer, decoded, layer);
+                        free(decoded);
+                    }
+                } else {
+                    copy = zalloc((size_t)a->size);
+                    memcpy(copy, data, (size_t)a->size);
+                }
+            }
             tex_image(t, target, a->level, a->format, f, a->w, a->h, a->d, copy, pitch);
             return;
         }
+
         level_t *l = &t->pend[face][a->level];
-        int have = t->slevels ? a->level < t->slevels : (t->defined >> a->level & 1) || l->w || (t->made && a->level < t->levels);   // a cube face may be given before the others
+        int have = t->slevels ? a->level < t->slevels : (t->defined >> a->level & 1) || l->w || (t->made && a->level < t->levels);
         if (t->fmt != f || !have) { gl_error(GL_INVALID_OPERATION); return; }
         uint32_t w = umax(1, t->w >> a->level), h = umax(1, t->h >> a->level);
         if (a->x < 0 || a->y < 0 || a->z < 0 || (uint64_t)a->x + a->w > w || (uint64_t)a->y + a->h > h || (uint64_t)a->z + a->d > (arr ? t->d : 1)) { gl_error(GL_INVALID_VALUE); return; }
-        const fmt_t *m = &g_fmt[f];
+        const fmt_t *m = &g_fmt[source_fmt];
         if (a->x % m->bw || a->y % m->bh || (a->w % m->bw && a->x + a->w != w) || (a->h % m->bh && a->y + a->h != h)) { gl_error(GL_INVALID_OPERATION); return; }
         if (!a->w || !a->h || !a->d) return;
         if (!data) { gl_error(GL_INVALID_VALUE); return; }
-        // Before the Metal texture is made, the bytes go into the level's pending copy: making it here would fix its level count at the levels given so far, and a
-        // level given afterwards (allocate and fill level 0, then level 1, ...) would be dropped. glTexStorage storage has all its levels: made now
+
+        if (bc_fallback) {
+            for (GLsizei k = 0; k < a->d; k++) {
+                void *decoded = gl_bc_unpack_pixels((const uint8_t *)data + (size_t)k * source_layer, a->w, a->h,
+                                                     bc_nvn_fmt, bc_block_bytes, source_fmt, f, &pitch);
+                if (!decoded) { RED1("BC subtexture decode failed for %dx%d %s", a->w, a->h, g_fmt[source_fmt].name); return; }
+                if (!t->made && !t->slevels && l->data && l->w == w && l->h == h) {
+                    size_t ll = l->pitch * l->h;
+                    size_t out_bpp = g_fmt[f].bytes;
+                    for (GLsizei y = 0; y < a->h; y++)
+                        memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + (size_t)(a->y + y) * l->pitch + (size_t)a->x * out_bpp,
+                               (uint8_t *)decoded + (size_t)y * pitch, (size_t)a->w * out_bpp);
+                } else {
+                    if (!t->made && !tex_make(t, 0)) { free(decoded); return; }
+                    if (!t->tex || a->level >= t->levels) { free(decoded); gl_error(GL_INVALID_OPERATION); return; }
+                    tex_write(t, arr ? a->z + k : face, a->level, a->x, a->y, 0, a->w, a->h, decoded, pitch);
+                }
+                free(decoded);
+            }
+            return;
+        }
+
         if (!t->made && !t->slevels && l->w == w && l->h == h) {
             if (!l->data) l->data = zalloc(l->size);
             size_t ll = l->pitch * fmt_rows(f, h), off = (size_t)(a->y / m->bh) * l->pitch + (size_t)(a->x / m->bw) * m->bytes;
-            for (GLsizei k = 0; k < a->d; k++) for (size_t r = 0; r < rows; r++)
-                memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + off + r * l->pitch, (const uint8_t *)data + k * layer + r * pitch, pitch);
+            for (GLsizei k = 0; k < a->d; k++) for (size_t r = 0; r < source_rows; r++)
+                memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + off + r * l->pitch, (const uint8_t *)data + (size_t)k * source_layer + r * source_pitch, source_pitch);
             return;
         }
         if (!t->made && !tex_make(t, 0)) return;
         if (!t->tex || a->level >= t->levels) { gl_error(GL_INVALID_OPERATION); return; }
         for (GLsizei k = 0; k < a->d; k++)
-            tex_write(t, arr ? a->z + k : face, a->level, a->x, a->y, 0, a->w, a->h, (const uint8_t *)data + k * layer, pitch);
+            tex_write(t, arr ? a->z + k : face, a->level, a->x, a->y, 0, a->w, a->h, (const uint8_t *)data + (size_t)k * source_layer, source_pitch);
     }
 }
 static void compressed_call(compressed_args a) { ((void (*)(const compressed_args *))(const void *)compressed_impl_bs)(&a); }

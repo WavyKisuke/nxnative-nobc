@@ -6,8 +6,9 @@ import subprocess
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = (REPO / 'dm/ios/tools/build_ipa.sh').read_text()
 MOD_MAPS = SCRIPT[SCRIPT.index('# The mod folders of DM_IOS_ROMFS_OVERLAY'):SCRIPT.index('\nmod_maps > /dev/null || exit 1\n') + 1]
+GL_SUPPLEMENT = SCRIPT[SCRIPT.index('gl_supplement_expected()'):SCRIPT.index('# The checks of one program')]
 SIGNING = SCRIPT[SCRIPT.index('# The entitlements of an unsigned IPA'):SCRIPT.index('\nP=Payload/DmIOS.app\n')]
-PACKING = MOD_MAPS + SCRIPT[SCRIPT.index('\nP=Payload/DmIOS.app\n'):]
+PACKING = MOD_MAPS + GL_SUPPLEMENT + SCRIPT[SCRIPT.index('\nP=Payload/DmIOS.app\n'):]
 PREAMBLE = 'set -u\nt() { :; }; die() { echo "$*" >&2; exit 1; }\ngp() { python3 "$PROFILE_TOOL" "$GAME" "$1"; }\n'
 
 

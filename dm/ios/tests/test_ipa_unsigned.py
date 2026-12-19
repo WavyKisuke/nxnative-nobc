@@ -122,6 +122,11 @@ class UnsignedIpaTests(unittest.TestCase):
                 ('out_vk.ipa', {'GFXAPI': 'vulkan', 'GD': str(profile)}, False),
             ]
             for ipa_name, extra, expect_gl in cases:
+                # The production packer also recognizes generated GL products when a profile has no
+                # committed capture marker. Exercise the no-capture/no-products case explicitly.
+                if ipa_name == 'out_no_capture.ipa':
+                    (gl_dir / 'gl_shaders.metallib').unlink()
+                    (gl_dir / 'gl_shaders.tsv').unlink()
                 with self.subTest(ipa=ipa_name, extra=extra):
                     out = root / ipa_name
                     result = run_step(PACKING, root, GAME, APP=str(root / 'DmIOS.app'), MSL_IOS=str(root / 'shaders'), MSLDIR='b-fixture',

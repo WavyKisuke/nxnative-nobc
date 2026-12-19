@@ -37,8 +37,10 @@ int main(void) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); NSError *err = nil;
         id<MTLLibrary> lib = [dev newLibraryWithSource:@(k_msl) options:nil error:&err]; if (!lib) { printf("MSL: %s\n", err.localizedDescription.UTF8String); return 1; }
-        id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rd"] error:&err];
-        id<MTLCommandQueue> q = [dev newCommandQueue];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"rd"]; if (!fn) { printf("missing rd kernel\n"); return 1; }
+        id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:fn error:&err];
+        if (!ps) { printf("pipeline: %s\n", err.localizedDescription.UTF8String); return 1; }
+        id<MTLCommandQueue> q = [dev newCommandQueue]; if (!q) { printf("no Metal command queue\n"); return 1; }
         const uint32_t nbx = 256, nby = 128, n = nbx * nby, W = nbx * 4, H = nby * 4;
         int fails = 0; const char *ln[5] = {"L0", "L1a", "L1b", "L2", "L3"};
         for (int srgb = 0; srgb < 2; srgb++) for (int kind = 1; kind <= 3; kind++) {

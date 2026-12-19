@@ -18,7 +18,7 @@ static int checks, fails;
 
 static int sh(const char *fmt, ...) {   // a shell command, 0 on success
     char cmd[2048]; va_list ap; va_start(ap, fmt); vsnprintf(cmd, sizeof cmd, fmt, ap); va_end(ap);
-    return system(cmd);
+    return system(cmd); // NOLINT(bugprone-command-processor): test-only commands use fixed xcrun/cp/echo/rm templates and a freshly created private temp directory.
 }
 
 int main(void) {
@@ -27,6 +27,7 @@ int main(void) {
     // library i holds vk_k<2i> and vk_k<2i+1> (the last one only vk_k8); the files go to <dir>/vk, a gap after number 4 (vk_shaders.6.metallib exists, .5 does not)
     for (int i = 0; i < 5; i++) {
         char src[1200]; snprintf(src, sizeof src, "%s/l%d.metal", dir, i); FILE *f = fopen(src, "w");
+        if (!f) { fprintf(stderr, "could not create Metal source\\n"); return 1; }
         fprintf(f, "#include <metal_stdlib>\nusing namespace metal;\n");
         for (int k = 2 * i; k < 2 * i + 2 && k < 9; k++) fprintf(f, "vertex float4 vk_k%d(uint v [[vertex_id]]) { return float4(float(v + %d)); }\n", k, k);
         fclose(f);

@@ -4789,7 +4789,7 @@ static BOOL obj_is_tex(id object) {
     return is_texture;
 }
 
-static int g_red_once[194];   // no-bc: key 193 is nvn_nobc_sparse.inc's (upstream took 191 and 192 for three-component copies in f1600c814)   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
+static int g_red_once[198];   // no-bc: key 193 is nvn_nobc_sparse.inc's (upstream took 191 and 192 for three-component copies in f1600c814)   // one past the highest key: a new key raises this, and the macro refuses to compile otherwise
 #define RED_ONCE(k, ...) do { _Static_assert((k) < sizeof g_red_once / sizeof *g_red_once, "a RED_ONCE key past g_red_once: raise its size"); if (!g_red_once[k]++) MLOG("[RED] " __VA_ARGS__); } while (0)
 // NVN vertex streams 0–15 → Metal vertex buffer slots: 0–13 go to 16–29 (30 is the constant fallback buffer), 14 and 15 to 14 and 15. Metal has only the 31 slots 0–30; translated shaders use only buffer(0) (the argument buffer),
 // and the host's own vertex functions read no vertex buffers. 13 Sentinels uses stream 15, and the old 16 + stream went out of range (Metal assertion: buffer index (31) must be < 31)
@@ -5215,12 +5215,24 @@ static MTLTextureUsage img_usage(const tex_t *t, MTLPixelFormat pf) {
 // Metal leaves MTLTextureUsageShaderAtomic out of a texture's usage property (0x3 for a texture made with 0x23), so it cannot be read back: every shader-writable R32Uint / R32Sint
 // texture the host makes has it (img_usage, tex_upgrade, dummy_img_atomic), and that is what this tests
 static int tex_atomic_capable(id<MTLTexture> base) { return pf_atomic(base.pixelFormat) && (base.usage & MTLTextureUsageShaderWrite); }   // RG32Uint too on Apple GPU family 9 (pf_atomic)
-// The GPU does not support BC compressed formats (A15 / A16 etc.): BC textures are created in the decompressed format and decompressed on the CPU at upload / buffer→texture copy time (nvn_bcdec.c).
-// (d2r-mobile converted most of its textures to ASTC offline with a supplementary pack; that tool is not part of this repository, so here every BC texture takes this path). The test switch DM_TEST_NO_BC=1 forces this path on any machine
+// iOS uses the no-BC path even if Metal's broad capability bit is set: individual BC
+// formats can still be rejected by newTextureWithDescriptor on A14-class devices.
+// BC1–3 are transcoded to ASTC when DM_NO_BC_ASTC=all; BC4–7 / BC6H use the CPU decoder.
 static int no_bc(void) {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("DM_TEST_NO_BC"); v = (e && *e && strcmp(e, "0")) || ![g_dev supportsBCTextureCompression];
-        if (v) MLOG("the GPU has no BC compressed formats%s: BC textures are stored as ASTC 4x4 (BC1–3) or decompressed (see the DM_NO_BC_ASTC line)", e && *e && strcmp(e, "0") ? " (test switch DM_TEST_NO_BC)" : ""); }
+    if (v < 0) {
+        const char *e = getenv("DM_TEST_NO_BC");
+#if TARGET_OS_IPHONE
+        int platform_no_bc = 1;
+#else
+        // Test doubles and older Metal devices may not implement this optional query.
+        int platform_no_bc = !g_dev || ![g_dev respondsToSelector:@selector(supportsBCTextureCompression)] ||
+                             ![g_dev supportsBCTextureCompression];
+#endif
+        v = (e && *e && strcmp(e, "0")) || platform_no_bc;
+        if (v) MLOG("using the no-BC texture path%s: BC1–3 use ASTC 4x4 when enabled; remaining BC formats are decompressed",
+                    e && *e && strcmp(e, "0") ? " (test switch DM_TEST_NO_BC)" : TARGET_OS_IPHONE ? " (iOS compatibility)" : "");
+    }
     return v;
 }
 static int bc_unpack(uint32_t nvn_fmt, uint32_t *pf, int *bpp) { return no_bc() && nvn_bc_unpacked(nvn_fmt, pf, bpp); }
@@ -6347,7 +6359,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
                     uint32_t nbx = (w + 3) / 4, nby = (h + 3) / 4;
                     size_t qoff; id<MTLBuffer> q = up_param_alloc(&qoff); if (!q) { enc_ok = 0; break; }
                     uint32_t *pp = (uint32_t *)((uint8_t *)q.contents + qoff); pp[0] = (uint32_t)(stg_off + off); pp[1] = (uint32_t)pitch; pp[2] = (uint32_t)(stg_off + abase + aoff); pp[3] = nbx * 16; pp[4] = nbx; pp[5] = nby; pp[6] = (uint32_t)akind;
-                    if (g_nup_asts == g_up_astcap) { g_up_astcap = g_up_astcap ? g_up_astcap * 2 : 256; g_up_asts = realloc(g_up_asts, g_up_astcap * sizeof *g_up_asts); }
+                    if (g_nup_asts == g_up_astcap) { g_up_astcap = g_up_astcap ? g_up_astcap * 2 : 256; g_up_asts = realloc_or_die(g_up_asts, g_up_astcap * sizeof *g_up_asts, "upload ASTC jobs"); }
                     g_up_asts[g_nup_asts++] = (up_ast){stg, q, qoff, nbx, nby};
                     up_blit_add(stg, stg_off + abase + aoff, (size_t)nbx * 16, (size_t)nbx * 16 * nby, MTLSizeMake(w, h, 1), mt, y, l);
                     aoff += (size_t)nbx * nby * 16;
@@ -6358,7 +6370,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
                     size_t qoff; id<MTLBuffer> q = up_param_alloc(&qoff);
                     if (!v || !q) { enc_ok = 0; break; }
                     uint32_t *pp = (uint32_t *)((uint8_t *)q.contents + qoff); pp[0] = (uint32_t)(stg_off + off); pp[1] = (uint32_t)pitch; pp[2] = w; pp[3] = h; pp[4] = (uint32_t)bcd_fmt(t->d.format);
-                    if (g_nup_decs == g_up_deccap) { g_up_deccap = g_up_deccap ? g_up_deccap * 2 : 256; g_up_decs = realloc(g_up_decs, g_up_deccap * sizeof *g_up_decs); }
+                    if (g_nup_decs == g_up_deccap) { g_up_deccap = g_up_deccap ? g_up_deccap * 2 : 256; g_up_decs = realloc_or_die(g_up_decs, g_up_deccap * sizeof *g_up_decs, "upload decompression jobs"); }
                     g_up_decs[g_nup_decs++] = (up_dec){stg, q, 0, qoff, (w + 3) / 4, (h + 3) / 4, v}; [g_up_texs addObject:v]; defer_obj_unref(v);   // View: released after this submission finishes running, residency not revoked (what is resident is the base texture)
                 } else
                 up_blit_add(stg, stg_off + off, pitch, pitch * rows, MTLSizeMake(w, h, z), mt, y, l);
@@ -28276,6 +28288,18 @@ static int b2tq_find_clean(const p_copy_b2t *c, size_t bytes, __strong id<MTLBuf
     *out_off = e->off;
     return 1;
 }
+// CPU decompression must observe GPU producers before reading compressed source bytes.
+static int bc_source_ready(uint64_t addr, uint64_t size) {
+    if (!pend_hits(addr, size) && !g_sbw_over && !sbw_hits(addr, addr + size) && !gw_live(addr, addr + size)) return 1;
+    if (!gpu_read_wait(WS_DIAG)) {
+        RED_ONCE(197, "software BC upload: GPU source did not complete; refusing to decode stale memory");
+        return 0;
+    }
+    static int once;
+    if (!once++) MLOG("software BC upload: waited for GPU-written source before decoding");
+    return 1;
+}
+
 static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
     if (!c->tex) return;
     if (__builtin_expect(g_nrtmd != 0, 0) && rtmd_overlaps_tex(c->tex)) rt_mirror_drain();
@@ -28314,6 +28338,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         FILE *f = fopen(p, "wb"); if (f) { fwrite((const uint8_t *)sb.contents + mo, 1, img * nz, f); fclose(f); } } }
     uint32_t upf; int ubpp;
     if (is_astc4(t.pixelFormat) && nvn_fmt_bc((uint32_t)c->tex->d.format)) {   // No BC, BC1–3 stored as ASTC: the blocks in the source are transcoded on the CPU into a temporary buffer, then copied block-wise
+        if (!(c->flags & DM_COPY_SNAPSHOT) && !bc_source_ready(c->src, img * (size_t)nz)) return;
         const uint8_t *src = [sb contents];
         if (!src) { RED_ONCE(49, "no BC: the CPU cannot read the source buffer of a buffer→texture copy"); return; }
         size_t ap = (size_t)((c->r.width + 3) / 4) * 16, aimg = ap * ((c->r.height + 3) / 4);
@@ -28326,6 +28351,7 @@ static void copy_b2t(const p_copy_b2t *c, uint32_t size) {
         return;
     }
     if (bc_unpack(c->tex->d.format, &upf, &ubpp)) {   // No BC: the compressed blocks in the source are decompressed on the CPU into a temporary buffer, then copied pixel-wise into the decompressed-format texture
+        if (!(c->flags & DM_COPY_SNAPSHOT) && !bc_source_ready(c->src, img * (size_t)nz)) return;
         const uint8_t *src = [sb contents];
         if (!src) { RED_ONCE(49, "no BC: the CPU cannot read the source buffer of a buffer→texture copy"); return; }
         size_t up = (size_t)c->r.width * ubpp, uimg = up * c->r.height;

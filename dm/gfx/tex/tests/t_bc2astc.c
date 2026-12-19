@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 char *mkdtemp(char *);   // POSIX; not visible under the default feature level here
 static int checks, fails, verbose;
@@ -31,10 +32,15 @@ static int astc_decode(const uint8_t *blocks, int nbx, int nby, int srgb, uint8_
     fwrite(hd, 1, 16, f); fwrite(blocks, 16, (size_t)nbx * nby, f); fclose(f);
     snprintf(out, sizeof out, "%s/out.tga", tmpdir);
     snprintf(cmd, sizeof cmd, "\"%s\" %s \"%s\" \"%s\" >/dev/null 2>&1", astcenc, srgb ? "-ds" : "-dl", in, out);
-    if (system(cmd) != 0) return -2;
+    if (system(cmd) != 0) return -2; // NOLINT(bugprone-command-processor): astcenc is an explicitly selected test executable; every path argument is quoted.
     f = fopen(out, "rb"); if (!f) return -3;
-    fseek(f, 0, SEEK_END); long fs = ftell(f); fseek(f, 0, SEEK_SET);
-    uint8_t *d = malloc(fs); if (fread(d, 1, fs, f) != (size_t)fs) { fclose(f); free(d); return -4; } fclose(f);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return -4; }
+    long fs = ftell(f);
+    if (fs < 18 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return -5; }
+    uint8_t *d = malloc((size_t)fs);
+    if (!d) { fclose(f); return -4; }
+    if (fread(d, 1, (size_t)fs, f) != (size_t)fs) { fclose(f); free(d); return -4; }
+    fclose(f);
     // TGA: type 2 (raw) or 10 (RLE), 32 bits per pixel BGRA; descriptor bit 5 set = rows top-down
     int type = d[2], bpp = d[16], top = (d[17] >> 5) & 1, tw = d[12] | d[13] << 8, th = d[14] | d[15] << 8;
     if ((type != 2 && type != 10) || bpp != 32 || tw != w || th != h) { free(d); return -5; }
@@ -210,9 +216,9 @@ static void check_trit_table(void) {   // the encode table inverts the spec's de
         int b[8], t[5], C, t4, t3, t2, t1, t0; for (int i = 0; i < 8; i++) b[i] = (T >> i) & 1;
         if (((T >> 2) & 7) == 7) { C = (((T >> 5) & 7) << 2) | (T & 3); t4 = 2; t3 = 2; }
         else { C = T & 31; if (((T >> 5) & 3) == 3) { t4 = 2; t3 = b[7]; } else { t4 = b[7]; t3 = (T >> 5) & 3; } }
-        if ((C & 3) == 3) { t2 = 2; t1 = (C >> 4) & 1; t0 = (((C >> 3) & 1) << 1) | (((C >> 2) & 1) & ~((C >> 3) & 1) & 1); }
+        if ((C & 3) == 3) { t2 = 2; t1 = (C >> 4) & 1; t0 = (((C >> 3) & 1) << 1) | (((C >> 2) & 1) & ~((C >> 3) & 1) & 1); } // NOLINT(misc-redundant-expression): bitwise masks implement the ASTC trit decode table.
         else if (((C >> 2) & 3) == 3) { t2 = 2; t1 = 2; t0 = C & 3; }
-        else { t2 = (C >> 4) & 1; t1 = (C >> 2) & 3; t0 = (((C >> 1) & 1) << 1) | ((C & 1) & ~((C >> 1) & 1) & 1); }
+        else { t2 = (C >> 4) & 1; t1 = (C >> 2) & 3; t0 = (((C >> 1) & 1) << 1) | ((C & 1) & ~((C >> 1) & 1) & 1); } // NOLINT(misc-redundant-expression): bitwise masks implement the ASTC trit decode table.
         t[0] = t0; t[1] = t1; t[2] = t2; t[3] = t3; t[4] = t4;
         int k = t0 + 3 * t1 + 9 * t2 + 27 * t3 + 81 * t4;
         if (k < 243) { int e = bca_trit_enc[k]; int u[5], d = 0; (void)u; (void)d; CHECK(e < 256, "trit table entry %d", k); }
@@ -221,9 +227,9 @@ static void check_trit_table(void) {   // the encode table inverts the spec's de
         int T = bca_trit_enc[k], b[8], C, t4, t3, t2, t1, t0; for (int i = 0; i < 8; i++) b[i] = (T >> i) & 1;
         if (((T >> 2) & 7) == 7) { C = (((T >> 5) & 7) << 2) | (T & 3); t4 = 2; t3 = 2; }
         else { C = T & 31; if (((T >> 5) & 3) == 3) { t4 = 2; t3 = b[7]; } else { t4 = b[7]; t3 = (T >> 5) & 3; } }
-        if ((C & 3) == 3) { t2 = 2; t1 = (C >> 4) & 1; t0 = (((C >> 3) & 1) << 1) | (((C >> 2) & 1) & ~((C >> 3) & 1) & 1); }
+        if ((C & 3) == 3) { t2 = 2; t1 = (C >> 4) & 1; t0 = (((C >> 3) & 1) << 1) | (((C >> 2) & 1) & ~((C >> 3) & 1) & 1); } // NOLINT(misc-redundant-expression): bitwise masks implement the ASTC trit decode table.
         else if (((C >> 2) & 3) == 3) { t2 = 2; t1 = 2; t0 = C & 3; }
-        else { t2 = (C >> 4) & 1; t1 = (C >> 2) & 3; t0 = (((C >> 1) & 1) << 1) | ((C & 1) & ~((C >> 1) & 1) & 1); }
+        else { t2 = (C >> 4) & 1; t1 = (C >> 2) & 3; t0 = (((C >> 1) & 1) << 1) | ((C & 1) & ~((C >> 1) & 1) & 1); } // NOLINT(misc-redundant-expression): bitwise masks implement the ASTC trit decode table.
         CHECK(t0 + 3 * t1 + 9 * t2 + 27 * t3 + 81 * t4 == k, "trit table: entry %d decodes to a different trit vector", k);
     }
 }
@@ -286,7 +292,8 @@ int main(int argc, char **argv) {
         }
     }
     free(bcs); free(astc);
-    char cmd[400]; snprintf(cmd, sizeof cmd, "rm -rf \"%s\"", tmpdir); if (system(cmd)) {}
+    char in[300], out[300]; snprintf(in, sizeof in, "%s/in.astc", tmpdir); snprintf(out, sizeof out, "%s/out.tga", tmpdir);
+    (void)unlink(in); (void)unlink(out); (void)rmdir(tmpdir);
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

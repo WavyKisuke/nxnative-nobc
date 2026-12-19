@@ -31,8 +31,11 @@ def ruff():
 
 def pyright():
     out = json.loads(run([sys.executable, '-m', 'pyright', '--outputjson', '--pythonpath', sys.executable]))
+    diagnostics = [d for d in out['generalDiagnostics'] if d['severity'] in ('error', 'warning')]
+    for d in diagnostics:
+        if d['severity'] == 'error': print(f"pyright location: {rel(d['file'])}:{d['range']['start']['line'] + 1}: {norm(d['message'])}")
     return [('pyright', rel(d['file']), d.get('rule') or d['severity'], norm(d['message']), d['range']['start']['line'] + 1)
-            for d in out['generalDiagnostics'] if d['severity'] in ('error', 'warning')]
+            for d in diagnostics]
 
 def load(text):
     base = collections.Counter()

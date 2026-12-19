@@ -41,9 +41,10 @@ int main(void) {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); if (!dev) { printf("no Metal device\n"); return 1; }
         NSError *err = nil; id<MTLLibrary> lib = [dev newLibraryWithSource:@(nvn_bca_msl) options:nil error:&err];
         if (!lib) { printf("MSL compile failed: %s\n", err.localizedDescription.UTF8String); return 1; }
-        id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bca"] error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"bca"]; if (!fn) { printf("missing bca kernel\n"); return 1; }
+        id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:fn error:&err];
         if (!ps) { printf("pipeline failed: %s\n", err.localizedDescription.UTF8String); return 1; }
-        id<MTLCommandQueue> q = [dev newCommandQueue];
+        id<MTLCommandQueue> q = [dev newCommandQueue]; if (!q) { printf("no Metal command queue\n"); return 1; }
         int fails = 0, checks = 0;
         for (int kind = 1; kind <= 3; kind++) {
             const uint32_t nbx = 1000, nby = 600, n = nbx * nby, bb = kind == 1 ? 8 : 16;

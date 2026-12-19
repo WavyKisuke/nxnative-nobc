@@ -13,6 +13,7 @@
 # Not part of the translation chain: it decides no output (dmsh_chain.py), like dmsh_mtlcache.py.
 import contextlib, fcntl, hashlib, json, multiprocessing, os, re, shutil, sqlite3, sys, tarfile, threading, time
 from pathlib import Path
+from typing import Any
 
 _TOOLS = str(Path(__file__).resolve().parent)
 if _TOOLS not in sys.path: sys.path.insert(0, _TOOLS)
@@ -21,7 +22,7 @@ from decomp import zstd_mod
 try: import vol_space   # beside this module in dm/tools
 except ImportError: vol_space = None
 
-try: zstd = zstd_mod()
+try: zstd: Any = zstd_mod()
 except ImportError: zstd = None
 
 # v2 schema stores (codec, payload) instead of v1's raw (data) column so older checkouts fail closed with "no such column: b.data" instead of reading Zstd bytes as raw libraries.
@@ -43,9 +44,12 @@ TARGETS = ('mac', 'ios')   # metallib/<target>/
 def _encode(data):
     """(codec, payload) for a blob: standard Zstd frame when smaller than raw, else raw bytes."""
     if zstd is None or len(data) < ZSTD_MIN: return RAW, data
+    module = zstd
+    assert module is not None
+    compressor_type = module.ZstdCompressor
     comp = getattr(_TLS, 'zstd', None)
-    if comp is None: comp = _TLS.zstd = zstd.ZstdCompressor(level=ZSTD_LEVEL)
-    packed = comp.compress(data, mode=zstd.ZstdCompressor.FLUSH_FRAME)
+    if comp is None: comp = _TLS.zstd = compressor_type(level=ZSTD_LEVEL)
+    packed = comp.compress(data, mode=compressor_type.FLUSH_FRAME)
     return (ZSTD, packed) if len(packed) < len(data) else (RAW, data)
 
 

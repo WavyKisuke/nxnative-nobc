@@ -2,6 +2,7 @@
 import importlib
 import struct
 import sys
+from typing import Any
 
 # An LZ4 block expands at most 255x: each extra match-length byte adds 255 output bytes for one input byte.
 LZ4_MAX_RATIO = 255
@@ -11,7 +12,7 @@ ZDICT_MAGIC = b'\x37\xa4\x30\xec'
 _ZSTD = None
 
 
-def zstd_mod(*, exit_on_missing=False):
+def zstd_mod(*, exit_on_missing=False) -> Any:
     """Return compression.zstd (Python 3.14+) or backports.zstd, caching the imported module."""
     global _ZSTD
     if _ZSTD is None:
