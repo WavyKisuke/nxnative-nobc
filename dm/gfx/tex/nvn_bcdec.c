@@ -22,7 +22,11 @@ int nvn_bc_unpacked(uint32_t f, uint32_t *pf, int *bpp) {
 
 static void block(uint32_t f, const uint8_t *b, uint8_t *o, int op) {   // one block → 4×4 pixels (o has op bytes per row)
     switch (f) {
-    case 0x41: case 0x42: case 0x45: case 0x46: bcdec_bc1(b, o, op); break;
+    case 0x41: case 0x45: // RGB_DXT1: ignore BC1 punch-through alpha; RGB formats are always opaque.
+        bcdec_bc1(b, o, op);
+        for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) o[y * op + x * 4 + 3] = 255;
+        break;
+    case 0x42: case 0x46: bcdec_bc1(b, o, op); break;
     case 0x43: case 0x47: bcdec_bc2(b, o, op); break;
     case 0x44: case 0x48: bcdec_bc3(b, o, op); break;
     case 0x49: bcdec_bc4(b, o, op, 0); break;

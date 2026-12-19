@@ -6347,7 +6347,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
                     uint32_t nbx = (w + 3) / 4, nby = (h + 3) / 4;
                     size_t qoff; id<MTLBuffer> q = up_param_alloc(&qoff); if (!q) { enc_ok = 0; break; }
                     uint32_t *pp = (uint32_t *)((uint8_t *)q.contents + qoff); pp[0] = (uint32_t)(stg_off + off); pp[1] = (uint32_t)pitch; pp[2] = (uint32_t)(stg_off + abase + aoff); pp[3] = nbx * 16; pp[4] = nbx; pp[5] = nby; pp[6] = (uint32_t)akind;
-                    if (g_nup_asts == g_up_astcap) { g_up_astcap = g_up_astcap ? g_up_astcap * 2 : 256; g_up_asts = realloc(g_up_asts, g_up_astcap * sizeof *g_up_asts); }
+                    if (g_nup_asts == g_up_astcap) { g_up_asts = realloc_or_die(g_up_asts, (size_t)(g_up_astcap = g_up_astcap ? g_up_astcap * 2 : 256) * sizeof *g_up_asts, "the ASTC upload list"); }
                     g_up_asts[g_nup_asts++] = (up_ast){stg, q, qoff, nbx, nby};
                     up_blit_add(stg, stg_off + abase + aoff, (size_t)nbx * 16, (size_t)nbx * 16 * nby, MTLSizeMake(w, h, 1), mt, y, l);
                     aoff += (size_t)nbx * nby * 16;
@@ -6358,7 +6358,7 @@ static id<MTLTexture> pkg_upload_(const tex_t *t, uint64_t *stamp, id<MTLTexture
                     size_t qoff; id<MTLBuffer> q = up_param_alloc(&qoff);
                     if (!v || !q) { enc_ok = 0; break; }
                     uint32_t *pp = (uint32_t *)((uint8_t *)q.contents + qoff); pp[0] = (uint32_t)(stg_off + off); pp[1] = (uint32_t)pitch; pp[2] = w; pp[3] = h; pp[4] = (uint32_t)bcd_fmt(t->d.format);
-                    if (g_nup_decs == g_up_deccap) { g_up_deccap = g_up_deccap ? g_up_deccap * 2 : 256; g_up_decs = realloc(g_up_decs, g_up_deccap * sizeof *g_up_decs); }
+                    if (g_nup_decs == g_up_deccap) { g_up_decs = realloc_or_die(g_up_decs, (size_t)(g_up_deccap = g_up_deccap ? g_up_deccap * 2 : 256) * sizeof *g_up_decs, "the ASTC decode list"); }
                     g_up_decs[g_nup_decs++] = (up_dec){stg, q, 0, qoff, (w + 3) / 4, (h + 3) / 4, v}; [g_up_texs addObject:v]; defer_obj_unref(v);   // View: released after this submission finishes running, residency not revoked (what is resident is the base texture)
                 } else
                 up_blit_add(stg, stg_off + off, pitch, pitch * rows, MTLSizeMake(w, h, z), mt, y, l);

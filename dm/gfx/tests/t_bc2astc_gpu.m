@@ -39,7 +39,7 @@ static void gen(int kind, uint8_t *b) {
 int main(void) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); if (!dev) { printf("no Metal device\n"); return 1; }
-        NSError *err = nil; id<MTLLibrary> lib = [dev newLibraryWithSource:@(nvn_bca_msl) options:nil error:&err];
+        if (!dev) { fprintf(stderr, "no Metal device\n"); return 1; } NSError *err = nil; id<MTLLibrary> lib = [dev newLibraryWithSource:@(nvn_bca_msl) options:nil error:&err];
         if (!lib) { printf("MSL compile failed: %s\n", err.localizedDescription.UTF8String); return 1; }
         id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"bca"] error:&err];
         if (!ps) { printf("pipeline failed: %s\n", err.localizedDescription.UTF8String); return 1; }

@@ -71,13 +71,13 @@ int main(void) {
         const uint32_t NB = 512, N = NB * NB; const size_t BYTES = (size_t)N * 16;
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatASTC_4x4_LDR width:NB * 4 height:NB * 4 mipmapped:NO];
         d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView; d.storageMode = MTLStorageModePrivate; id<MTLTexture> t = [g_dev newTextureWithDescriptor:d]; res_add(t);
-        uint8_t *stage = calloc(1, BYTES * 2), *wantbig = malloc(BYTES); uint32_t s2 = 777;
+        uint8_t *stage = calloc(1, BYTES * 2), *wantbig = malloc(BYTES); if (!stage || !wantbig) MDIE("t_up_order: test upload buffers"); uint32_t s2 = 777;
         for (uint32_t i = 0; i < N; i++) { uint8_t *b3 = stage + (size_t)i * 16; for (int k = 0; k < 16; k++) { s2 = s2 * 1664525u + 1013904223u; b3[k] = (uint8_t)(s2 >> 24); } nvn_bc2astc_block(3, b3, wantbig + (size_t)i * 16); }
         id<MTLBuffer> stg = [g_dev newBufferWithBytes:stage length:BYTES * 2 options:MTLResourceStorageModeShared]; res_add(stg);
         up_begin();
         size_t qoff; id<MTLBuffer> q = up_param_alloc(&qoff);
         uint32_t *pp = (uint32_t *)((uint8_t *)q.contents + qoff); pp[0] = 0; pp[1] = NB * 16; pp[2] = (uint32_t)BYTES; pp[3] = NB * 16; pp[4] = NB; pp[5] = NB; pp[6] = 3;
-        if (g_nup_asts == g_up_astcap) { g_up_astcap = g_up_astcap ? g_up_astcap * 2 : 16; g_up_asts = realloc(g_up_asts, g_up_astcap * sizeof *g_up_asts); }
+        if (g_nup_asts == g_up_astcap) g_up_asts = realloc_or_die(g_up_asts, (size_t)(g_up_astcap = g_up_astcap ? g_up_astcap * 2 : 16) * sizeof *g_up_asts, "the test ASTC upload list");
         g_up_asts[g_nup_asts++] = (up_ast){stg, q, qoff, NB, NB};
         up_blit_add(stg, BYTES, NB * 16, BYTES, MTLSizeMake(NB * 4, NB * 4, 1), t, 0, 0); [g_up_texs addObject:t];
         tex_zero_fill(t, 1);

@@ -7,6 +7,10 @@
 #include "../bc2astc_core.h"
 #include "../nvn_bc2astc.h"
 #include <math.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,16 +26,22 @@ static uint32_t rndn(uint32_t n) { return rnd32() % n; }
 static char tmpdir[256]; static const char *astcenc;
 
 // ---------- ASTC decode through astcenc: N blocks in one row-major image (nbx wide) → RGBA8 pixels (4*nbx wide) ----------
+static int run_astcenc(const char *in, const char *out, int srgb) {
+    char *const args[] = {(char *)astcenc, (char *)(srgb ? "-ds" : "-dl"), (char *)in, (char *)out, NULL};
+    pid_t pid; int rc = posix_spawnp(&pid, astcenc, NULL, NULL, args, environ); if (rc) return -1;
+    int status = 0; if (waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+}
+
 static int astc_decode(const uint8_t *blocks, int nbx, int nby, int srgb, uint8_t *rgba) {
-    char in[300], out[300], cmd[900];
+    char in[300], out[300];
     snprintf(in, sizeof in, "%s/in.astc", tmpdir); snprintf(out, sizeof out, "%s/out.ktx", tmpdir);
     FILE *f = fopen(in, "wb"); if (!f) return -1;
     int w = nbx * 4, h = nby * 4;
     uint8_t hd[16] = {0x13, 0xAB, 0xA1, 0x5C, 4, 4, 1, (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)(w >> 16), (uint8_t)h, (uint8_t)(h >> 8), (uint8_t)(h >> 16), 1, 0, 0};
     fwrite(hd, 1, 16, f); fwrite(blocks, 16, (size_t)nbx * nby, f); fclose(f);
     snprintf(out, sizeof out, "%s/out.tga", tmpdir);
-    snprintf(cmd, sizeof cmd, "\"%s\" %s \"%s\" \"%s\" >/dev/null 2>&1", astcenc, srgb ? "-ds" : "-dl", in, out);
-    if (system(cmd) != 0) return -2;
+    if (run_astcenc(in, out, srgb) != 0) return -2;
     f = fopen(out, "rb"); if (!f) return -3;
     fseek(f, 0, SEEK_END); long fs = ftell(f); fseek(f, 0, SEEK_SET);
     uint8_t *d = malloc(fs); if (fread(d, 1, fs, f) != (size_t)fs) { fclose(f); free(d); return -4; } fclose(f);
@@ -286,7 +296,9 @@ int main(int argc, char **argv) {
         }
     }
     free(bcs); free(astc);
-    char cmd[400]; snprintf(cmd, sizeof cmd, "rm -rf \"%s\"", tmpdir); if (system(cmd)) {}
+    char path[300]; snprintf(path, sizeof path, "%s/in.astc", tmpdir); unlink(path);
+    snprintf(path, sizeof path, "%s/out.tga", tmpdir); unlink(path);
+    rmdir(tmpdir);
     printf("\n%d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

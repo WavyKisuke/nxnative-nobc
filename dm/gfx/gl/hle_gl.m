@@ -21,6 +21,7 @@
 #include "../../host/hle.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/host_msl.h"
+#include "../tex/nvn_bcdec.h"
 #include "gl_aliases.h"
 #import <Metal/Metal.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -29,8 +30,6 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <time.h>
-#include <errno.h>
-#include <sys/stat.h>
 #if TARGET_OS_OSX
 #include <crt_externs.h>
 #include <signal.h>
@@ -739,7 +738,7 @@ typedef struct { MTLPixelFormat pf; uint8_t bytes, bw, bh, kind; MTLTextureSwizz
 #define SW0 SWZ(Red, Green, Blue, Alpha)
 enum { F_RGBA8, F_BGRA8, F_SRGBA8, F_R8, F_RG8, F_L8, F_A8, F_LA8, F_RGBA16F, F_RGBA32F, F_R16F, F_RG16F, F_R32F, F_RG32F, F_RG11B10F, F_RGB10A2, F_RGBA16,
        F_D16, F_D32F, F_D32FS8, F_S8, F_BC1_RGB, F_BC1, F_BC2, F_BC3, F_BC1_SRGB, F_BC2_SRGB, F_BC3_SRGB, F_BC4, F_BC4S, F_BC5, F_BC5S, F_BC7, F_BC7_SRGB, F_BC6S, F_BC6U,
-       F_ASTC4, F_ASTC4_SRGB, F_R16UI, F_RG32UI, F_RGBA32UI, F_RG16, F_N };
+       F_ASTC4, F_ASTC4_SRGB, F_R16UI, F_RG32UI, F_RGBA32UI, F_RG16, F_R8S, F_RG8S, F_N };
 static const fmt_t g_fmt[F_N] = {
     [F_RGBA8] = {MTLPixelFormatRGBA8Unorm, 4, 1, 1, K_COL, SW0, "RGBA8"}, [F_BGRA8] = {MTLPixelFormatBGRA8Unorm, 4, 1, 1, K_COL, SW0, "BGRA8"},
     [F_SRGBA8] = {MTLPixelFormatRGBA8Unorm_sRGB, 4, 1, 1, K_COL, SW0, "SRGB8_ALPHA8"},
@@ -766,7 +765,45 @@ static const fmt_t g_fmt[F_N] = {
     [F_ASTC4] = {MTLPixelFormatASTC_4x4_LDR, 16, 4, 4, K_BLOCK, SW0, "ASTC 4x4"}, [F_ASTC4_SRGB] = {MTLPixelFormatASTC_4x4_sRGB, 16, 4, 4, K_BLOCK, SW0, "ASTC 4x4 sRGB"},
     [F_RG32UI] = {MTLPixelFormatRG32Uint, 8, 1, 1, K_COL, SW0, "RG32UI"}, [F_RGBA32UI] = {MTLPixelFormatRGBA32Uint, 16, 1, 1, K_COL, SW0, "RGBA32UI"},
     [F_R16UI] = {MTLPixelFormatR16Uint, 2, 1, 1, K_COL, SW0, "R16UI"},
+    [F_R8S] = {MTLPixelFormatR8Snorm, 1, 1, 1, K_COL, SW0, "R8_SNORM"},
+    [F_RG8S] = {MTLPixelFormatRG8Snorm, 2, 1, 1, K_COL, SW0, "RG8_SNORM"},
 };
+// BC formats use the NVN format numbers consumed by nvn_bcdec.c.
+static uint32_t gl_bc_to_nvn(int fmt) {
+    switch (fmt) {
+        case F_BC1_RGB:  return 0x41;
+        case F_BC1:      return 0x42;
+        case F_BC2:      return 0x43;
+        case F_BC3:      return 0x44;
+        case F_BC1_SRGB: return 0x45;
+        case F_BC2_SRGB: return 0x47;
+        case F_BC3_SRGB: return 0x48;
+        case F_BC4:      return 0x49;
+        case F_BC4S:     return 0x4a;
+        case F_BC5:      return 0x4b;
+        case F_BC5S:     return 0x4c;
+        case F_BC7:      return 0x4d;
+        case F_BC7_SRGB: return 0x4e;
+        case F_BC6S:     return 0x4f;
+        case F_BC6U:     return 0x50;
+        default:         return 0;
+    }
+}
+static int gl_eff_fmt(int fmt) {
+    if (!gl_bc_to_nvn(fmt) || [g_dev supportsBCTextureCompression]) return fmt;
+    switch (fmt) {
+        case F_BC1_SRGB: case F_BC2_SRGB: case F_BC3_SRGB: case F_BC7_SRGB:
+            return F_SRGBA8;
+        case F_BC4:  return F_R8;
+        case F_BC4S: return F_R8S;
+        case F_BC5:  return F_RG8;
+        case F_BC5S: return F_RG8S;
+        case F_BC6S: case F_BC6U:
+            return F_RGBA16F;
+        default:
+            return F_RGBA8;
+    }
+}
 // internal format (+ format / type for unsized ones) → fmt and the conversion of the given data; -1 when not mapped
 static int fmt_pick(GLint ifmt, GLenum format, GLenum type, int *cv) {
     *cv = CV_COPY;
@@ -1064,7 +1101,7 @@ static int tex_make(tex_t *t, int rt) {
     uint32_t full = 1; for (uint32_t m = umax(umax(t->w, t->h), vol ? t->d : 1); m > 1; m >>= 1) full++;
     if (t->slevels) lv = (int)umin(umin((uint32_t)t->slevels, full), MAXLV);
     else { while (lv < MAXLV && lv < (int)full && (t->defined >> lv & 1)) lv++; if (!lv) lv = 1; }
-    const fmt_t *m = &g_fmt[t->fmt];
+    const fmt_t *orig = &g_fmt[t->fmt], *m = &g_fmt[gl_eff_fmt(t->fmt)];
     @autoreleasepool {
         MTLTextureDescriptor *td = [MTLTextureDescriptor new];
         td.textureType = faces == 6 ? MTLTextureTypeCube : vol ? MTLTextureType3D : arr ? MTLTextureType2DArray : MTLTextureType2D;
@@ -1074,10 +1111,10 @@ static int tex_make(tex_t *t, int rt) {
         MTLTextureSwizzleChannels sw = tex_swz(t);
         int swz = sw.red != MTLTextureSwizzleRed || sw.green != MTLTextureSwizzleGreen || sw.blue != MTLTextureSwizzleBlue || sw.alpha != MTLTextureSwizzleAlpha;
         int data = 0; for (int f = 0; f < faces; f++) for (int l = 0; l < lv; l++) data |= t->pend[f][l].data != NULL;
-        td.usage = MTLTextureUsageShaderRead | (m->kind != K_BLOCK && !swz ? MTLTextureUsageRenderTarget : 0);
+        td.usage = MTLTextureUsageShaderRead | (orig->kind != K_BLOCK && !swz ? MTLTextureUsageRenderTarget : 0);
         // a render target (first made as an attachment, with no data given): private, so Metal can compress it, and its uploads are blits (tex_write). Textures the CPU fills stay
         // shared: the movie planes, made with no data and filled by glTexSubImage2D every frame, are written in place once the GPU is done with them
-        td.storageMode = m->kind == K_DEPTH || m->kind == K_DS || (rt && !data) ? MTLStorageModePrivate : MTLStorageModeShared;
+        td.storageMode = orig->kind == K_DEPTH || orig->kind == K_DS || (rt && !data) ? MTLStorageModePrivate : MTLStorageModeShared;
         if (swz) td.swizzle = sw;
         if (swz && rt) RED1("texture %ux%u %s with a swizzle is a framebuffer attachment (Metal renders into no swizzled texture)", t->w, t->h, m->name);
         t->linear_rt = nil; t->tex = [g_dev newTextureWithDescriptor:td];
@@ -1111,13 +1148,41 @@ void *dm_gl_retain_texture_2d(uint32_t name) {
 // face: the cube face or array layer; z: the slice of a 3D texture
 static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, const void *data, size_t pitch) {
     g_n_up++;
-    size_t rows = fmt_rows(t->fmt, h);
+    int ef = gl_eff_fmt(t->fmt);
+    uint8_t *dec = NULL;
+    if (ef != t->fmt) {
+        size_t bpp = g_fmt[ef].bytes;
+        if (!data || (w && bpp > SIZE_MAX / w)) {
+            RED1("BC texture decode has invalid input or dimensions (%ux%u)", w, h);
+            return;
+        }
+        size_t dpitch = (size_t)w * bpp;
+        if (h && dpitch > SIZE_MAX / h) {
+            RED1("BC texture decode size overflows (%ux%u)", w, h);
+            return;
+        }
+        dec = malloc(dpitch * h);
+        if (!dec) {
+            RED1("could not allocate %zu bytes for BC texture decode", dpitch * h);
+            return;
+        }
+        if (nvn_bc_decode(gl_bc_to_nvn(t->fmt), data, pitch, w, h, dec, dpitch) != 0) {
+            RED1("BC texture decode failed for format %s (%ux%u)", g_fmt[t->fmt].name, w, h);
+            free(dec);
+            return;
+        }
+        data = dec;
+        pitch = dpitch;
+    }
+    size_t rows = fmt_rows(ef, h);
     if (t->use <= atomic_load(&g_done) && t->tex.storageMode == MTLStorageModeShared) {
         [t->tex replaceRegion:MTLRegionMake3D(x, y, z, w, h, 1) mipmapLevel:lv slice:face withBytes:data bytesPerRow:pitch bytesPerImage:t->target == GL_TEXTURE_3D ? pitch * rows : 0];
+        free(dec);
         return;
     }
     size_t off; id<MTLBuffer> st = arena_alloc(pitch * rows, &off);
     memcpy((uint8_t *)st.contents + off, data, pitch * rows);
+    free(dec);
     id<MTLCommandBuffer> cb;
     if (t->use >= g_serial) { pass_end(); cb = cb_get(); }
     else { cb = [g_q commandBuffer]; cb.label = @"gl upload"; }
@@ -4091,21 +4156,9 @@ static void sh_compile_capture(shader_t *s, const char *stage, const char *sourc
 }
 #endif
 
-static int sh_capture_dir_ready(void) {
-    struct stat st;
-    if (!g_capture_dir || !g_capture_dir[0]) return 0;
-    if (stat(g_capture_dir, &st) == 0) return S_ISDIR(st.st_mode);
-    if (mkdir(g_capture_dir, 0700) != 0 && errno != EEXIST) return 0;
-    return stat(g_capture_dir, &st) == 0 && S_ISDIR(st.st_mode);
-}
-
 static void sh_capture(shader_t *s) {
     const char *stage = s->type == GL_VERTEX_SHADER ? "vert" : "frag";
     char path[PATH_MAX], temp[sizeof path + 32];
-    if (!sh_capture_dir_ready()) {
-        RED1("shader capture cannot create directory %s: %s", g_capture_dir ? g_capture_dir : "(unset)", strerror(errno));
-        return;
-    }
     if (snprintf(path, sizeof path, "%s/%s.%s", g_capture_dir, s->key, stage) >= (int)sizeof path) {
         RED1("shader capture path too long: %s", g_capture_dir);
         return;

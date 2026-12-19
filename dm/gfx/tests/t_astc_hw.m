@@ -35,7 +35,7 @@ static const char *k_msl =
 
 int main(void) {
     @autoreleasepool {
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); NSError *err = nil;
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); NSError *err = nil; if (!dev) { fprintf(stderr, "no Metal device\n"); return 1; }
         id<MTLLibrary> lib = [dev newLibraryWithSource:@(k_msl) options:nil error:&err]; if (!lib) { printf("MSL: %s\n", err.localizedDescription.UTF8String); return 1; }
         id<MTLComputePipelineState> ps = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"rd"] error:&err];
         id<MTLCommandQueue> q = [dev newCommandQueue];
