@@ -797,6 +797,40 @@ class MergeShards(unittest.TestCase):
                              (f'msl/b-{chain}', folder))
 
 
+    def test_chain_tables_exact_header_and_regeneration(self):
+        # Run #11: [4/6] completed and stamped the libraries, then [5/6] died "c1_full.tsv is
+        # missing or not made from these libraries" -- build_app required a trailing space after
+        # the inputs digest (the old clock-stamped header), while c1_guard.py now writes the header
+        # exactly, with nothing after the digest. Exact and old headers pass; missing/stale tables
+        # are regenerated from the merged Mac library, never just waved through.
+        sys.path.insert(0, str(REPO / 'dm/tools'))
+        import shader_lib
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); chain, inputs, game = 'a' * 12, 'c2509da460ee', '0100AB401F136000'
+            gd = td / 'profile' / game; gd.mkdir(parents=True)
+            head = f'# chain b-{chain} inputs {inputs}'
+            (gd / 'c1_full.tsv').write_text(head + '\n')
+            self.assertTrue(build_app.chain_table_ok(gd / 'c1_full.tsv', chain, inputs))
+            (gd / 'c1_full.tsv').write_text(head + ' 2026-12-26T00:00:00+00:00\n')
+            self.assertTrue(build_app.chain_table_ok(gd / 'c1_full.tsv', chain, inputs))
+            self.assertFalse(build_app.chain_table_ok(gd / 'c1_full.tsv', chain, '0' * 12))
+            # missing tables: regenerated from shader/cache/b-<chain>.img (the merged Mac outputs)
+            (gd / 'c1_full.tsv').unlink()
+            shader = td / 'shader'; key = '1' * 16
+            (shader / 'cache').mkdir(parents=True); (shader / 'ios').mkdir(parents=True)
+            stamp = f'game\t{game}\ninputs\t{inputs}\n'.encode()
+            shader_lib.write({f'{key}_b.metal': b'kernel void main0() {}', f'{key}_b.json': b'{}',
+                              'inputs.tsv': stamp}, str(shader / f'cache/b-{chain}.img'))
+            shader_lib.write({f'{key}_b.metallib': b'ios', 'inputs.tsv': stamp},
+                             str(shader / f'ios/b-{chain}.img'))
+            build_app.ensure_chain_tables(gd, shader / 'ios', f'b-{chain}', chain, inputs, game)
+            for name in ('c1_full.tsv', 'cb_extent.tsv'):
+                self.assertEqual((gd / name).read_text().splitlines()[0], head)
+            # no stamped Mac library: still dies, no invented header
+            (gd / 'c1_full.tsv').unlink()
+            with self.assertRaises(SystemExit):
+                build_app.ensure_chain_tables(gd, shader / 'ios', f'b-{chain}', chain, 'f' * 12, game)
+
     def test_universal_workflow_sharding(self):
         y = (REPO / '.github/workflows/universal-ipa.yml').read_text()
         for want in ('shard-windows:', 'shard-linux:', 'needs: shard-windows', 'needs: shard-linux',
