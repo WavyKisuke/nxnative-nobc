@@ -267,6 +267,39 @@ def library_stamp(lib):
     return stamp.read_text(encoding='utf-8').splitlines() if stamp.is_file() else []
 
 
+def chain_table_ok(path, chain, inputs):
+    """Whether a c1_full.tsv / cb_extent.tsv header names this library: exactly
+    '# chain b-<chain> inputs <digest>' (c1_guard.py write_table today), or that plus a space and
+    more (older tables carried a clock stamp). build_ipa.sh and the host accept both; requiring the
+    trailing space alone rejected every current table (WavyPorts run #11)."""
+    try: head = Path(path).read_text(encoding='utf-8', errors='replace').partition('\n')[0]
+    except OSError: return False
+    want = f'# chain b-{chain} inputs {inputs}'
+    return head == want or head.startswith(want + ' ')
+
+
+def ensure_chain_tables(gd, msl_ios, msldir, chain, inputs, game):
+    """c1_full.tsv and cb_extent.tsv in the profile folder, naming these libraries. The upstream
+    full build ([4/6]) already makes both from its Mac outputs (chain_tables); this is the same
+    regeneration at the pack check, from the merged Mac library beside the iOS one
+    (<shader>/cache/b-<chain>.img), for a profile folder that did not get them. Never invents a
+    header: without a stamped Mac library matching game+inputs it dies as before."""
+    gd, msl_ios = Path(gd), Path(msl_ios)
+    tables = (('c1_full.tsv', 'c1_guard.py'), ('cb_extent.tsv', 'cb_extent.py'))
+    stale = [(name, tool) for name, tool in tables if not chain_table_ok(gd / name, chain, inputs)]
+    if not stale: return
+    mac = msl_ios.parent / 'cache' / msldir
+    lines = library_stamp(mac)
+    if f'game\t{game}' not in lines or f'inputs\t{inputs}' not in lines:
+        die(f'{gd / stale[0][0]} is missing or not made from these libraries (chain {chain}, inputs {inputs})')
+    for name, tool in stale:
+        t(f'{name} missing or stale: making it from the merged Mac shader outputs ({mac})')
+        py(DM / 'gfx/tools' / tool, mac, gd / name,
+           env=dict(os.environ, DMSH_TABLE_MEMO=str(msl_ios.parent / 'cache')))
+        if not chain_table_ok(gd / name, chain, inputs):
+            die(f'{gd / name} is missing or not made from these libraries (chain {chain}, inputs {inputs})')
+
+
 def library_part(lib, msldir, work, skip_bp):
     """(path inside a split data folder, source) for the NVN library: the image as msl/b-<chain>.img
     (the host reads it there, nvn_mtl.m), a subset image under work when the pulling libraries must
@@ -455,9 +488,7 @@ def main():
         inputs = py(DM / 'gfx/tools/dmsh_chain.py', '--inputs', env=dict(env, DM_GAME=game))
         lines = library_stamp(msl_ios / msldir)
         if f'game\t{game}' not in lines or f'inputs\t{inputs}' not in lines: die(f'the iOS shader libraries {msl_ios}/{msldir} are not a full build from this profile\'s current tables (inputs {inputs})')
-        c1 = gd / 'c1_full.tsv'
-        if not (c1.exists() and c1.read_text(encoding='utf-8').splitlines()[:1] and c1.read_text(encoding='utf-8').splitlines()[0].startswith(f'# chain b-{v} inputs {inputs} ')):
-            die(f'{c1} is missing or not made from these libraries (chain {v}, inputs {inputs})')
+        ensure_chain_tables(gd, msl_ios, msldir, v, inputs, game)
 
     sdk = tc.ios_sdk() or die('no iPhoneOS SDK: set NXW_IOS_SDK (win/sdk/extract_xip.py extracts it from Xcode.xip)')
     clang = tc.llvm_tool('clang') or die('no clang: install LLVM for Windows (https://github.com/llvm/llvm-project/releases)')
