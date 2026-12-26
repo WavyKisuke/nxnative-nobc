@@ -48,3 +48,6 @@ sys_resource	0x5000000
 # Unreal Engine 4 project RED, Pak v9: 408,330 entries; shaders inline in cooked .uexp packages and Engine/GlobalShaderCache-GLSL_SWITCH.bin.
 shader_groups	GlobalShaderCache=global #Engine/=engine #RED/=game
 shader_note	Guilty Gear Strive shaders (Unreal Engine 4, inline in cooked packages)
+
+# Run #33 (nxnative-win): recv-packet crash with nifm/socket Initialize success but IsNetworkAvailable/GetIp/Socket never called; report loopback-only network at every net gate.
+net_loopback	1
