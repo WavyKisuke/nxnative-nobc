@@ -5,6 +5,10 @@
 #include "net_socket.h"
 #include <pthread.h>
 #include <stdatomic.h>
+#ifndef DM_GAME_NET_LOOPBACK
+#define DM_GAME_NET_LOOPBACK 0
+#endif
+int dm_net_loopback(void) { return DM_GAME_NET_LOOPBACK; }   // hle_ldn.c / hle_offline.c gates
 
 HLE_FORCE("_ZN2nn6socket10InitializeERKNS0_6ConfigE", "connects to the bsd socket service; offline, creates no session (cut)", Result, h_socket_Initialize, const void *cfg) { (void)cfg; return RES_OK; }
 // SDK 21 (Star Fox) inlines nn::socket::Initialize(const Config &) into the game, and the service connection is this call
@@ -42,16 +46,16 @@ void dm_nifm_set_local_mode(int on) {
 static int nifm_ready(void) {
     return dm_net_enabled() && ((atomic_load(&g_nifm_submitted) && !atomic_load(&g_nifm_hold)) || atomic_load(&g_nifm_local_mode));
 }
-static int nifm_available(void) { return nifm_ready() && !dm_net_ipconfig(NULL, NULL); }
+static int nifm_available(void) { return DM_GAME_NET_LOOPBACK || (nifm_ready() && !dm_net_ipconfig(NULL, NULL)); }
 void dm_nifm_submit_wait(void) {
-    if (!dm_net_enabled()) return;
+    if (!dm_net_enabled() && !DM_GAME_NET_LOOPBACK) return;
     atomic_store(&g_nifm_submitted, 1);
     atomic_store(&g_nifm_hold, 0);   // SubmitNetworkRequestAndWait evaluates the request before returning
 }
 uint32_t dm_nifm_config(uint32_t *ip, uint32_t *mask, uint32_t *gateway, uint32_t *dns0, uint32_t *dns1) {
     uint32_t *p[5] = {ip, mask, gateway, dns0, dns1}; for (int i = 0; i < 5; i++) if (p[i]) *p[i] = 0;
     uint32_t a = 0, m = 0;
-    if (dm_net_ipconfig(&a, &m)) return RES_FAIL;
+    if (dm_net_ipconfig(&a, &m)) { if (!DM_GAME_NET_LOOPBACK) return RES_FAIL; a = 0x0100007fu; m = 0x000000ffu; if (gateway) *gateway = a; if (dns0) *dns0 = a; }
     if (ip) *ip = a;
     if (mask) *mask = m;
     return RES_OK;
@@ -59,7 +63,8 @@ uint32_t dm_nifm_config(uint32_t *ip, uint32_t *mask, uint32_t *gateway, uint32_
 uint32_t dm_nifm_primary(uint32_t *ip) {
     if (ip) *ip = 0;
     uint32_t a = 0;
-    if (!ip || dm_net_ipconfig(&a, NULL)) return RES_FAIL;
+    if (!ip) return RES_FAIL;
+    if (dm_net_ipconfig(&a, NULL)) { if (!DM_GAME_NET_LOOPBACK) return RES_FAIL; a = 0x0100007fu; }
     *ip = a; return RES_OK;
 }
 HLE_FORCE("_ZN2nn4nifm18IsNetworkAvailableEv", "offline: the network is always unavailable; network mode: the settled request and the host interface", int, h_nifm_Available, void) { return nifm_available(); }
@@ -117,7 +122,21 @@ static int sk_error(int error) { dm_sk_set_errno(error); return -1; }
 static int sk_net_down(void) { return dm_net_enabled() ? 100 : SK_ENETDOWN; }
 static int sk_fail(void) { return sk_error(sk_net_down()); }
 // Offline a host lookup fails with ENETDOWN; network mode resolves numeric literals (and hostnames under DM_NETWORK=online via hle_net_resolve.c)
-static void *sk_gethost(const char *name, uint32_t cancel_id) { if (dm_net_enabled()) return dm_net_gethostbyname(name, cancel_id); dm_sk_set_errno(SK_ENETDOWN); return NULL; }
+static void *sk_gethost(const char *name, uint32_t cancel_id) {
+    if (dm_net_enabled()) return dm_net_gethostbyname(name, cancel_id);
+    if (DM_GAME_NET_LOOPBACK) {   // every name is 127.0.0.1 (run #33 gate)
+        static char *aliases[] = {NULL}; static uint8_t addr[4] = {127, 0, 0, 1}; static char *addrs[] = {(char *)addr, NULL};
+        static struct { char *name, **aliases; int addrtype, length; char **addr_list; } he = {(char *)"localhost", aliases, 2, 4, addrs};
+        (void)name; (void)cancel_id; return &he;
+    }
+    dm_sk_set_errno(SK_ENETDOWN); return NULL;
+}
+int dm_getaddrinfo_loopback(void **res) {   // hle_offline.c plain-addrinfo form too
+    static uint8_t sa[16] = {16, 2, 0, 0, 127, 0, 0, 1};
+    static struct { int flags, family, socktype, protocol; unsigned addrlen; void *addr; char *canon; void *next; } ai = {0, 2, 2, 17, 16, sa, (char *)"localhost", NULL};
+    if (res) *res = &ai;
+    return 0;
+}
 // Network mode owns every descriptor from DM_NET_FD_BASE up, its sockets and its event descriptors; below it are the offline service's EventFd counters and local UDP sockets.
 // Checking dm_net_owns first keeps offline descriptors (0..63) off dm_net_enabled.
 static int sk_net(int fd) { return dm_net_owns(fd) && dm_net_enabled(); }
@@ -536,10 +555,26 @@ HLE_FORCE("_ZN2nn6socket8RecvFromEiPvmNS0_7MsgFlagEPNS0_8SockAddrEPj", "local UD
 HLE_FORCE("_ZN2nn6socket4SendEiPKvmNS0_7MsgFlagE", "local UDP (offline BSD service)", long, h_sk_Send, int s, const void *b, unsigned long n, int f) { return dm_sk_sendto(s, b, n, f, NULL, 0); }
 HLE_FORCE("_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_", "name resolution: offline EAI_FAIL; network mode literals / DNS in online mode", int, h_sk_GetAddrInfo, const char *h, const char *s, const void *hint, void **res) {
     if (dm_net_enabled()) return dm_net_getaddrinfo(h, s, hint, res, DM_NET_AI_MODERN);
+    if (DM_GAME_NET_LOOPBACK) return dm_getaddrinfo_loopback(res);
     if (res) *res = NULL; return 4;   // EAI_FAIL
 }
 HLE_FORCE("_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE", "pairs with GetAddrInfo", void, h_sk_FreeAddrInfo, void *ai) { if (dm_net_enabled()) dm_net_freeaddrinfo(ai); }
 HLE_FORCE("_ZN2nn6socket16GetHostEntByNameEPKcPKNS0_14ResolverOptionEm", "name resolution: offline NULL; network mode literals / DNS in online mode", void *, h_sk_GetHostEnt, const char *n, const void *o, unsigned long c) { (void)o; (void)c; return sk_gethost(n, 0); }
+// Plain BSD C names: same local-UDP service (run #33: creation may bypass nn::socket logging)
+HLE_FORCE("socket", "plain BSD socket: local UDP only", int, h_bsd_Socket, int a, int b, int c) { return dm_sk_socket(a, b, c); }
+HLE_FORCE("bind", "plain BSD bind: local UDP only", int, h_bsd_Bind, int s, const void *a, unsigned n) { return dm_sk_bind(s, a, n); }
+HLE_FORCE("connect", "plain BSD connect: local UDP only", int, h_bsd_Connect, int s, const void *a, unsigned n) { return dm_sk_connect(s, a, n); }
+HLE_FORCE("shutdown", "plain BSD shutdown: local UDP only", int, h_bsd_Shutdown, int s, int h) { return dm_sk_shutdown(s, h); }
+HLE_FORCE("getsockname", "plain BSD getsockname: local UDP only", int, h_bsd_GetSockName, int s, void *a, unsigned *n) { return dm_sk_name(s, a, n, 0); }
+HLE_FORCE("getsockopt", "plain BSD getsockopt: local UDP only", int, h_bsd_GetSockOpt, int s, int l, int o, void *v, unsigned *n) { return dm_sk_getopt(s, l, o, v, n); }
+HLE_FORCE("setsockopt", "plain BSD setsockopt: local UDP only", int, h_bsd_SetSockOpt, int s, int l, int o, const void *v, unsigned n) { return dm_sk_setopt(s, l, o, v, n); }
+HLE_FORCE("recv", "plain BSD recv: local UDP", long, h_bsd_Recv, int s, void *b, unsigned long n, int f) { return dm_sk_recvfrom(s, b, n, f, NULL, NULL); }
+HLE_FORCE("recvfrom", "plain BSD recvfrom: local UDP", long, h_bsd_RecvFrom, int s, void *b, unsigned long n, int f, void *a, unsigned *al) { return dm_sk_recvfrom(s, b, n, f, a, al); }
+HLE_FORCE("send", "plain BSD send: local UDP", long, h_bsd_Send, int s, const void *b, unsigned long n, int f) { return dm_sk_sendto(s, b, n, f, NULL, 0); }
+HLE_FORCE("sendto", "plain BSD sendto: local UDP", long, h_bsd_SendTo, int s, const void *b, unsigned long n, int f, const void *a, unsigned al) { return dm_sk_sendto(s, b, n, f, a, al); }
+HLE_FORCE("getaddrinfo", "plain BSD resolver: loopback under net_loopback", int, h_bsd_GetAddrInfo, const char *h, const char *s, const void *hint, void **res) { (void)h; (void)s; (void)hint; return DM_GAME_NET_LOOPBACK ? dm_getaddrinfo_loopback(res) : (res ? (*res = NULL, 4) : 4); }
+HLE_FORCE("freeaddrinfo", "plain BSD resolver: static loopback result", void, h_bsd_FreeAddrInfo, void *ai) { (void)ai; }
+HLE_FORCE("gethostbyname", "plain BSD resolver: loopback under net_loopback", void *, h_bsd_GetHostByName, const char *n) { return sk_gethost(n, 0); }
 // The SDK's cancellable host lookup (Splatoon 2 5.5.2, SDK 3.4.1): active only under DM_NETWORK=online; offline and LAN keep ENETDOWN without creating a resolver queue
 HLE_FORCE("_ZN2nn6socket13GetHostByNameEPKc", "name resolution: offline NULL; network mode literals / DNS in online mode", void *, h_sk_GetHostByName, const char *n) { return sk_gethost(n, 0); }
 HLE_FORCE("_ZN2nn6socket13GetHostByNameEPKci", "cancellable name resolution: offline NULL; online system DNS", void *, h_sk_GetHostCancel, const char *n, uint32_t id) { return dm_net_online_enabled() ? sk_gethost(n, id) : (dm_sk_set_errno(sk_net_down()), (void *)0); }

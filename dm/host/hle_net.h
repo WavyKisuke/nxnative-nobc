@@ -26,3 +26,5 @@ void dm_nifm_set_local_mode(int on);
 void dm_nifm_submit_wait(void);
 uint32_t dm_nifm_config(uint32_t *ip, uint32_t *mask, uint32_t *gateway, uint32_t *dns0, uint32_t *dns1);
 uint32_t dm_nifm_primary(uint32_t *ip);
+int dm_net_loopback(void);   // profile net_loopback: loopback-only network at every net gate
+int dm_getaddrinfo_loopback(void **res);

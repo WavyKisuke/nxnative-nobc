@@ -60,6 +60,7 @@ HLE_FORCE("_ZN2nn6socket6SendToEiPKvmNS0_7MsgFlagEPKNS0_8SockAddrEj", "local UDP
 HLE_FORCE("_ZN2nn6socket8RecvFromEiPvmiP8sockaddrPj", "local UDP (offline BSD service)", long, h_sk_RecvFrom2, int s, void *b, unsigned long n, int f, void *a, unsigned *al) { return dm_sk_recvfrom(s, b, n, f, a, al); }
 HLE_FORCE("_ZN2nn6socket11GetAddrInfoEPKcS2_PK8addrinfoPPS3_", "name resolution: offline EAI_FAIL; network mode literals / DNS in online mode (SDK 4 layout)", int, h_sk_Gai2, const char *h, const char *s, const void *hint, void **res) {
     if (dm_net_enabled()) return dm_net_getaddrinfo(h, s, hint, res, DM_NET_AI_SDK4);
+    if (dm_net_loopback()) return dm_getaddrinfo_loopback(res);
     if (res) *res = NULL; return SK_EAI_FAIL;
 }
 HLE_FORCE("_ZN2nn6socket12FreeAddrInfoEP8addrinfo", "pairs with GetAddrInfo", void, h_sk_FreeAi2, void *ai) { if (dm_net_enabled()) dm_net_freeaddrinfo(ai); }
