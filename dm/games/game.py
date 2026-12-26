@@ -317,6 +317,7 @@ def header_one(g):
          f'#define DM_GAME_MEM_MAP_LIMIT {-1 if not mml else int(mml == "on")}',
          f'#define DM_GAME_STDALLOC_CAP {int(g.get("stdalloc_cap", "0"), 0):#x}ull',   # StandardAllocator's address space with virtual address memory (hle_svc.c); 0 = what the alias region has room for
          f'#define DM_GAME_REGION_CAP {int(g.get("region_cap", "0"), 0)}',   # cap an nn::os::AllocateAddressRegion request larger than the alias region to the room in it, and tell the engine the capped size (hle_svc.c region_ask; Guilty Gear Strive)
+         f'#define DM_GAME_NET_LOOPBACK {int(g.get("net_loopback", "0"), 0)}',   # nifm/resolver/ldn report loopback-only network (hle_net.c; Guilty Gear Strive run #33)',
          f'#define DM_GAME_UE_MALLOC_CUT {int(g.get("ue_malloc_cut", "0"), 0)}',   # FMallocBinned3 constructor cut by the rewriter's finder (dm/tools/ue_malloc.py) must hold for this profile; host allocator in hle_uemalloc.c (Guilty Gear Strive)
          f'#define DM_GAME_SNOWDROP_LARGE {sp_mb[0] << 20:#x}ull',   # Snowdrop three-pool compact layout in bytes when alias_room() < 12 GB (hle_svc.c snowdrop_pools)
          f'#define DM_GAME_SNOWDROP_512K {sp_mb[1] << 20:#x}ull',
