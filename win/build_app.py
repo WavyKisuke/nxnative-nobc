@@ -109,7 +109,7 @@ def frameworks(sdk, files):
     fw_dir = sdk / 'System/Library/Frameworks'
     out = list(FRAMEWORKS_BASE)
     for f in files:
-        if f.suffix not in ('.m', '.c', '.h'): continue
+        if f.suffix not in ('.m', '.mm', '.c', '.cpp', '.h'): continue   # .mm too: DiscordPresence.mm imports Security/UserNotifications
         for name in IMPORT.findall(f.read_text(encoding='utf-8', errors='replace')):
             if name not in out and (fw_dir / f'{name}.framework').is_dir(): out.append(name)
     return [n for n in out if (fw_dir / f'{n}.framework').is_dir()]
@@ -180,7 +180,7 @@ def dep_newer(o):
 
 def link(clang, sdk, objs, fws, embed_flags, out):
     target = f'arm64-apple-ios{tc.setting("ios_deployment", tc.IOS_DEPLOYMENT)}'
-    args = [str(clang), '-target', target, '-isysroot', str(sdk), '-fuse-ld=lld', '-fobjc-arc', *(['-Wl,-adhoc_codesign'] if os.environ.get('NXW_ENTITLEMENTS', '1') != '0' else []), '-o', str(out), *map(str, objs),
+    args = [str(clang), '-target', target, '-isysroot', str(sdk), '-fuse-ld=lld', '-fobjc-arc', '-Wl,-dead_strip', *(['-Wl,-adhoc_codesign'] if os.environ.get('NXW_ENTITLEMENTS', '1') != '0' and os.environ.get('DM_ENTITLEMENTS', 'default') != '' else []), '-o', str(out), *map(str, objs),
             '-Wl,-rpath,@executable_path/Frameworks', '-lobjc', '-lz', '-lc++', '-lsqlite3', *[x for f in fws for x in ('-framework', f)], *embed_flags]
     try: fixed = tc.fix_tbd_targets(sdk)   # an SDK extracted before the arm64e.x1 rewrite (win/toolchain.py): released ld64.lld rejects Xcode 27's slice name
     except OSError as e: die(f'cannot rewrite the SDK .tbd stubs for ld64.lld ({e}): re-extract the SDK with win/sdk/extract_xip.py into a writable folder')
@@ -194,7 +194,7 @@ def link(clang, sdk, objs, fws, embed_flags, out):
         args.append(str(rt))
     t(f'link: {len(objs)} objects, {len(fws)} frameworks (ld64.lld)')
     if os.name == 'nt':   # 364 object paths overflow Windows' 32,767-char command line (WinError 206): pass them in a response file
-        rsp = Path(out).with_name('link.rsp')
+        rsp = Path(out).parent.parent / 'link.rsp'   # beside Payload/, not inside DmIOS.app (it was packed into the IPA)
         rsp.parent.mkdir(parents=True, exist_ok=True)
         rsp.write_text('\n'.join('"' + str(o).replace('\\', '/') + '"' for o in objs) + '\n', encoding='utf-8')
         args = [a for a in args if a not in map(str, objs)] + [f'@{rsp}']
@@ -211,16 +211,16 @@ def compat_rt_needed(clang):
 
 
 # ---- bundle ----
-def info_plist(bundle_id, name, version, category, show_fps, lang, sdk_ver, sdk_build, icons):
+def info_plist(bundle_id, name, version, category, show_fps, lang, sdk_ver, sdk_build, icons, title_id=None, chain=None, commit=None, prewarm_url=None):
     p = {
         'CFBundleDevelopmentRegion': 'en', 'CFBundleExecutable': 'DmIOS', 'CFBundleIdentifier': bundle_id, 'CFBundleInfoDictionaryVersion': '6.0',
         'CFBundleName': 'DmIOS', 'CFBundleDisplayName': name, 'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': version, 'CFBundleVersion': version,
         'CFBundleSupportedPlatforms': ['iPhoneOS'], 'DTPlatformName': 'iphoneos', 'DTPlatformVersion': sdk_ver, 'DTSDKName': f'iphoneos{sdk_ver}', 'DTSDKBuild': sdk_build,
         'MinimumOSVersion': tc.setting('ios_deployment', tc.IOS_DEPLOYMENT), 'LSRequiresIPhoneOS': True, 'UIDeviceFamily': [1, 2], 'UIRequiredDeviceCapabilities': ['arm64'],
         # dm/ios/project.yml info.properties
-        'UILaunchStoryboardName': '', 'UIFileSharingEnabled': True, 'LSSupportsOpeningDocumentsInPlace': True,
+        'UILaunchStoryboardName': '', 'UILaunchScreen': {}, 'UIFileSharingEnabled': True, 'LSSupportsOpeningDocumentsInPlace': True,
         'UISupportedInterfaceOrientations': ['UIInterfaceOrientationLandscapeRight', 'UIInterfaceOrientationLandscapeLeft'],
-        'UISupportedInterfaceOrientations~ipad': ['UIInterfaceOrientationLandscapeRight', 'UIInterfaceOrientationLandscapeLeft'],
+        'UISupportedInterfaceOrientations~ipad': ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationPortraitUpsideDown', 'UIInterfaceOrientationLandscapeRight', 'UIInterfaceOrientationLandscapeLeft'],
         'UIRequiresFullScreen': True, 'UIStatusBarHidden': True, 'UIViewControllerBasedStatusBarAppearance': False, 'LSApplicationCategoryType': category,
         'DMShowFPS': show_fps, 'DMLanguage': lang, 'LSSupportsGameMode': True, 'GCSupportsControllerUserInteraction': True,
         'NSPhotoLibraryAddUsageDescription': 'Saves the screenshots you take in the game to your photo library.',
@@ -228,15 +228,22 @@ def info_plist(bundle_id, name, version, category, show_fps, lang, sdk_ver, sdk_
         'NSLocalNetworkUsageDescription': 'Finds other players on this Wi-Fi for local play.', 'NSBonjourServices': ['_http._tcp'],
         'GCSupportedGameControllers': [{'ProfileName': 'ExtendedGamepad'}], 'CADisableMinimumFrameDurationOnPhone': True,
         'UIApplicationSceneManifest': {'UIApplicationSupportsMultipleScenes': False, 'UISceneConfigurations': {'UIWindowSceneSessionRoleApplication': [
-            {'UISceneConfigurationName': 'Default', 'UISceneDelegateClassName': 'SceneDelegate'}]}},
+            {'UISceneConfigurationName': 'Default', 'UISceneDelegateClassName': 'SceneDelegate'}],
+            'UIWindowSceneSessionRoleExternalDisplayNonInteractive': [
+            {'UISceneConfigurationName': 'TV', 'UISceneDelegateClassName': 'DmTVSceneDelegate'}]}},
     }
     # The data ZIP import (win/ios/DataHelp.m) runs as a continued-processing task on iOS 26 and later: it goes on in the background with a Live Activity. Its identifiers are
     # <bundle ID>.import.<n> (a signer that changes the bundle ID makes the request fail, and the import runs in the foreground instead)
+    if title_id: p['DMTitleID'] = title_id   # build_ipa.sh stamps both; the host logs them at start
+    if chain: p['DMChain'] = chain
+    if commit: p['DMCommit'] = commit
+    if prewarm_url: p['DMPrewarmUploadURL'] = prewarm_url
     p['BGTaskSchedulerPermittedIdentifiers'] = [f'{bundle_id}.import.*']
     p['UIBackgroundModes'] = ['processing']
     if icons:
-        p['CFBundleIcons'] = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60'], 'CFBundleIconName': 'AppIcon'}}
-        p['CFBundleIcons~ipad'] = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60', 'AppIcon76x76', 'AppIcon83.5x83.5'], 'CFBundleIconName': 'AppIcon'}}
+        # loose PNGs, no Assets.car: CFBundleIconName would point at a catalog that is not in the bundle
+        p['CFBundleIcons'] = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60']}}
+        p['CFBundleIcons~ipad'] = {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60', 'AppIcon76x76', 'AppIcon83.5x83.5']}}
     return p
 
 
@@ -247,6 +254,7 @@ def make_icons(src, app):
     try: from PIL import Image
     except ImportError: t('no app icon: Pillow is not installed (pip install pillow); the home-screen icon stays blank'); return False
     im = Image.open(src).convert('RGB')
+    side = min(im.size); im = im.crop(((im.width - side) // 2, (im.height - side) // 2, (im.width + side) // 2, (im.height + side) // 2))   # centre square, as build_ipa.sh
     for name, px in ICONS: im.resize((px, px), Image.LANCZOS).save(app / name, 'PNG')
     t(f'app icon: {src}')
     return True
@@ -298,6 +306,44 @@ def ensure_chain_tables(gd, msl_ios, msldir, chain, inputs, game):
            env=dict(os.environ, DMSH_TABLE_MEMO=str(msl_ios.parent / 'cache')))
         if not chain_table_ok(gd / name, chain, inputs):
             die(f'{gd / name} is missing or not made from these libraries (chain {chain}, inputs {inputs})')
+
+
+def profile_tables(gd, dmres, gfx, capture=False, side_dir=None):
+    """Copy the profile tables into DmIOS.app/dm, exactly as build_ipa.sh program_tables does.
+    Required (NVN): shader_map.tsv, c1_full.tsv. Optional: cb_extent.tsv, bc3_keep_rgba8.tsv,
+    shader_pairs.tsv, pso_pairs.tsv (the split's side copy beside the shader package when the
+    profile has none), and the prewarm seed list pso_manifest.tsv(.gz) -- a game with no recorded
+    seeds yet ships without one (build_ipa.sh logs and goes on; requiring it killed WavyPorts
+    run #12 for Guilty Gear, whose derived profile has no manifest). Returns copied names."""
+    gd, dmres = Path(gd), Path(dmres); copied = []
+    def copy(src, name=None):
+        shutil.copy2(src, dmres / (name or Path(src).name)); copied.append(name or Path(src).name)
+    if gfx == 'nvn':
+        for f in ('shader_map.tsv', 'c1_full.tsv'):
+            if (gd / f).exists(): copy(gd / f)
+            elif not capture: die(f'{gd / f} is missing: the shader build did not write the profile tables')
+        if (gd / 'cb_extent.tsv').exists(): copy(gd / 'cb_extent.tsv')
+        else: t(f'no {gd}/cb_extent.tsv: the host copies whole uniform bindings')
+        if (gd / 'bc3_keep_rgba8.tsv').exists(): copy(gd / 'bc3_keep_rgba8.tsv')
+        for f in ('shader_pairs.tsv', 'pso_pairs.tsv'):
+            src = gd / f
+            if not src.exists() and side_dir is not None: src = Path(side_dir) / f
+            if src.exists(): copy(src, f)
+    elif gfx != 'none' and (gd / 'shader_map.tsv').exists():
+        copy(gd / 'shader_map.tsv')
+    if (gd / 'pso_manifest.tsv.gz').exists(): copy(gd / 'pso_manifest.tsv.gz')
+    elif (gd / 'pso_manifest.tsv').exists(): copy(gd / 'pso_manifest.tsv')
+    else: t(f'no {gd}/pso_manifest.tsv(.gz): no bundled prewarm seed list')
+    return copied
+
+
+def skip_pulling(env, pso, profile_pull='0'):
+    """Whether the pulling vertex libraries (<key>_bp.metallib) stay out of the IPA, as
+    build_ipa.sh: kept by default (the device can enable Metal 4/prebuild at run time even when
+    the profile defaults it off), always kept with an offline pipeline archive, omitted only on
+    IOS_PULL=0. The older fork inverted the default, dropping them unless pso_mtl4/IOS_PULL=1."""
+    if pso: return False
+    return env.get('IOS_PULL', '1') == '0'
 
 
 def library_part(lib, msldir, work, skip_bp):
@@ -444,11 +490,17 @@ def main():
     msl_ios = Path(env.get('MSL_IOS') or w / 'build/ios/dmsh_b')
     aoc = Path(env['AOC']) if env.get('AOC') else (None if 'AOC' in env else w / 'data/aoc')
     out_ipa = Path(sys.argv[1]) if len(sys.argv) > 1 else w.parent / gp('ipa')
-    mods, marker = gp('modules').split(), gp('romfs_marker')
+    marker = gp('romfs_marker')
+    # version-aware modules (build_ipa.sh: game.py modules GAME PATCHED, main's build row)
+    mods = py(DM / 'games/game.py', 'modules', game, patched).split() if (patched / 'main.fixups.tsv').exists() else gp('modules').split()
     nacp = w / 'data/v0/control.nacp'
     if not nacp.exists(): nacp = romfs.parent / 'control.nacp'
     vnacp = romfs.parent / 'control.nacp'
     if not vnacp.exists(): vnacp = w / 'data/v0/control.nacp'
+    control = Path(env['CONTROL']) if env.get('CONTROL') else vnacp   # languages control (build_ipa.sh CONTROL)
+    for var in ('PROGRAMS_TSV', 'DM_IOS_ROMFS_OVERLAY', 'DM_IOS_VARIANT'):
+        if env.get(var): die(f'{var} is not supported by the Windows app build yet (build_ipa.sh packs it; refusing to ship without it silently)')
+    if env.get('DM_SHADER_FILES') == '1': die('DM_SHADER_FILES=1 is not supported by the Windows app build yet (pack_ipa.py --shader-files)')
     name = env.get('DM_DISPLAY_NAME') or py(DM / 'tools/nacp.py', nacp)
     r = subprocess.run([sys.executable, str(DM / 'tools/nacp.py'), '--version', str(vnacp)], capture_output=True, text=True)
     version = env.get('DM_APP_VERSION') or (r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else '1.0')
@@ -482,6 +534,8 @@ def main():
     elif gfx == 'gl':
         if not (msl_ios / 'gl/gl_shaders.metallib').exists(): die(f'no iOS GL shader library {msl_ios}/gl')
         msldir = 'gl'
+    elif gfx == 'none':
+        msldir = None   # shaderless game: no library check, no msl/ packed (build_ipa.sh)
     else:
         msldir = f'b-{v}'
         if not library_has(msl_ios / msldir): die(f'no iOS shader libraries {msl_ios}/{msldir}')
@@ -504,7 +558,8 @@ def main():
     t('generate Gen/ (profile header, embedded modules, tables)')
     py(DM / 'games/game.py', 'header', game, gen / 'profile/game_profile.h')
     t(check_nros(patched, romfs))   # before gen_embed embeds the mapped NROs: a missing manifest fails here, not on device
-    flags = py(IOS / 'tools/gen_embed.py', patched, gen / 'embed.S', *mods)
+    jit = romfs.parent / 'jit/jit.img'
+    flags = py(IOS / 'tools/gen_embed.py', *(['--jit', jit] if jit.exists() else []), patched, gen / 'embed.S', *mods)
     es = gen / 'embed.S'
     es.write_text(re.sub(r'\.incbin "([^"]*)"', lambda m: '.incbin "' + m.group(1).replace('\\', '/') + '"', es.read_text(encoding='utf-8')), encoding='utf-8')   # assembler strings take \ as an escape
 
@@ -512,40 +567,47 @@ def main():
     for pat in ('*.fixups.tsv', '*.gates.tsv', '*.cuts.tsv', '*.obs.tsv'):
         for f in patched.glob(pat): shutil.copy2(f, dmres)
     if (patched / 'nro.tsv').exists(): shutil.copy2(patched / 'nro.tsv', dmres)
-    for f in ('shader_map.tsv', 'pso_manifest.tsv', 'pso_manifest.tsv.gz') + (() if gfx in ('vulkan', 'gl') else ('c1_full.tsv',)):
-        if not (gd / f).exists():
-            if f in ('pso_manifest.tsv', 'pso_manifest.tsv.gz') and ((gd / 'pso_manifest.tsv').exists() or (gd / 'pso_manifest.tsv.gz').exists()): continue
-            if capture: continue   # a capture IPA has no shader build: the tables it would stamp may not exist yet
-            die(f'{gd / f} is missing: the shader build did not write the profile tables')
-        shutil.copy2(gd / f, dmres)
-    for f in ('control.nacp', 'bc3_keep_rgba8.tsv'):
-        for src in (gd / f, DM / f, patched.parent / f):
-            if src.exists(): shutil.copy2(src, dmres); break
+    # profile tables as build_ipa.sh program_tables (pso_manifest optional; side_dir is the split's
+    # copies beside the shader package, <shader>/pso_pairs.tsv, for a profile without the table)
+    profile_tables(gd, dmres, gfx, capture, side_dir=msl_ios.parent)
+    # the game's control data, which the host answers control-property queries from (build_ipa.sh
+    # copies the packed version's, beside the RomFS; the older fork looked in the profile/patched
+    # folders, where it never is, and shipped without it silently)
+    if control.exists(): shutil.copy2(control, dmres / 'control.nacp')
+    else: t(f'[RED] no control data at {control}: fs::GetCacheStorageMax fails in the app')
     for f in patched.glob('*.exefs.tsv'): shutil.copy2(f, dmres)
-    if gfx == 'nvn':
-        if (gd / 'cb_extent.tsv').exists(): shutil.copy2(gd / 'cb_extent.tsv', dmres)
-        else: t(f'no {gd}/cb_extent.tsv: the host copies whole uniform bindings')
-        # the shader pairs, beside the shader map where the pipeline prebuild reads them (nvn_mtl.m pso_prebuild): without them the app makes no pulling bases (build_ipa.sh)
-        for f in ('shader_pairs.tsv', 'pso_pairs.tsv'):
-            if (gd / f).exists(): shutil.copy2(gd / f, dmres)
     # The pipeline archive made offline (dm/gfx/tools/pso_offline.py, as build_ipa.sh): the base of every shader pair compiled by metal-tt (Metal Developer Tools for Windows has it)
     # for each GPU architecture in DM_PSO_GPUS (comma-separated; none = no archive). Default: g18p for a game whose profile sets pso_mtl4 on (only the Metal 4 path reads it), else none
     pso = None
     gpus = env['DM_PSO_GPUS'] if 'DM_PSO_GPUS' in env else ('g18p' if prof.get('pso_mtl4', 'off') == 'on' else 'none')
-    if gfx == 'nvn' and not capture and gpus and gpus != 'none' and (gd / 'shader_pairs.tsv').exists():
+    pairs_src = gd / 'shader_pairs.tsv' if (gd / 'shader_pairs.tsv').exists() else msl_ios.parent / 'shader_pairs.tsv'
+    if gfx == 'nvn' and not capture and gpus and gpus != 'none' and pairs_src.exists():
         pso = w / 'build/ios/pso/bundle'
         t(f'pipeline archive for {gpus} (metal-tt; minutes when its inputs changed)')
         r = subprocess.run([sys.executable, str(DM / 'gfx/tools/pso_offline.py'), '--game', game, '--msl', str(msl_ios / msldir), '--out', str(pso), '--work', str(w / 'build/ios/pso/work'),
                             '--gpu', gpus] + (['--os-min', env['DM_PSO_IOS_MIN']] if env.get('DM_PSO_IOS_MIN') else []))
-        if r.returncode: die('pipeline archive (dm/gfx/tools/pso_offline.py; DM_PSO_GPUS=none builds the app without it)')
+        if r.returncode:   # an optimization only (build_ipa.sh): ship without it, device builds bases first start
+            t('[RED] pipeline archive: pso_offline.py failed; the app is built without one (DM_PSO_GPUS=none skips this step)')
+            shutil.rmtree(pso, ignore_errors=True); pso = None
     elif gfx == 'nvn': t('no pipeline archive (' + (f'DM_PSO_GPUS={gpus}' if 'DM_PSO_GPUS' in env else 'the profile does not set pso_mtl4 on; DM_PSO_GPUS=g18p builds one')
-                         + ('' if (gd / 'shader_pairs.tsv').exists() else ', no shader_pairs.tsv') + ')')
-    t('launcher: ' + py(DM / 'games/settings.py', game, patched, vnacp, dmres / 'launcher.json', env=dict(env, GFXAPI=gfx)))
+                         + ('' if pairs_src.exists() else ', no shader_pairs.tsv') + ')')
+    t('launcher: ' + py(DM / 'games/settings.py', game, patched, control, dmres / 'launcher.json', env=dict(env, GFXAPI=gfx)))
+    try:   # packed language = launcher default when DM_LANG unsupported (build_ipa.sh)
+        ld = next((x['default'] for x in json.loads((dmres / 'launcher.json').read_text(encoding='utf-8'))['settings'] if x['env'] == 'DM_LANG'), '')
+        if ld and ld != lang: t(f'game language: the game has no {lang}; packing {ld}, its first'); lang = ld
+    except (OSError, ValueError, KeyError): pass
     if env.get('DM_ENV_FILE'): shutil.copy2(env['DM_ENV_FILE'], dmres / 'env.txt')
     (dmres / 'font').mkdir()
     font = tc.std_font() or die('no standard font: set STD_FONT to a TTF with broad Unicode coverage')
-    shutil.copy2(font, dmres / 'font/standard.ttf'); t(f'standard font: {font}')
-    py(DM / 'tools/make_ext_font.py', dmres / 'font/nintendo_ext.ttf', tc.letter_font() or die('no bold TTF for the button icons: set LETTER_FONT'))
+    # all six shared fonts, unhinted cuts with distinct names (build_ipa.sh make_shared_fonts.py);
+    # shipping only standard+nintendo_ext left types 1-4 sharing the standard name/glyphs
+    py(DM / 'tools/make_shared_fonts.py', dmres / 'font', font, tc.letter_font() or die('no bold TTF for the button icons: set LETTER_FONT'))
+    t(f'shared fonts: six stand-ins cut from {font}')
+    try:
+        from fontTools.ttLib import TTFont
+        cmap = TTFont(str(dmres / 'font/standard.ttf'), fontNumber=0).getBestCmap() or {}
+        if 0x3042 not in cmap: t('[RED] the standard shared font has no kana: set STD_FONT to a CJK-capable font (Arial Unicode / Yu Gothic)')
+    except Exception: pass
 
     files, incs = host_sources(gen / 'profile')
     py(DM / 'gfx/tools/host_msl.py', '--sdk', 'iphoneos', '--min', tc.setting('ios_deployment', tc.IOS_DEPLOYMENT), gen / 'host_msl/host_msl_gen.h', *sorted((DM / 'gfx/msl').glob('*.metal')))
@@ -554,7 +616,7 @@ def main():
     rt = compat_rt_needed(clang)
     if rt:
         rt.parent.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run([str(clang), '-target', f'arm64-apple-ios{tc.IOS_DEPLOYMENT}', '-isysroot', str(sdk), '-Os', '-c', str(WIN / 'ios/compat_rt.c'), '-o', str(rt)], capture_output=True, text=True)
+        r = subprocess.run([str(clang), '-target', f"arm64-apple-ios{tc.setting('ios_deployment', tc.IOS_DEPLOYMENT)}", '-isysroot', str(sdk), '-Os', '-c', str(WIN / 'ios/compat_rt.c'), '-o', str(rt)], capture_output=True, text=True)
         if r.returncode: print(r.stderr, file=sys.stderr); die('compat_rt.c')
     objs = compile_all(clang, sdk, files, incs, base / 'obj', [])
     link(clang, sdk, objs, fws, flags.split(), app / 'DmIOS')
@@ -562,9 +624,9 @@ def main():
     # is free to enable on an App ID (SideInstaller does it), but SideStore installs only what the executable asks for: unsigned, it asked for nothing
     # On by default (NXW_ENTITLEMENTS=0 / --no-entitlements leaves the executable unsigned). Checked against rcodesign's own ad-hoc signature; SideStore with Increased Memory Limit
     # enabled for the App ID (SideInstaller) installs it On, and a signing tool that may not grant it drops it: the app opens either way
-    if env.get('NXW_ENTITLEMENTS', '1') != '0':
+    if env.get('NXW_ENTITLEMENTS', '1') != '0' and env.get('DM_ENTITLEMENTS', 'default') != '':
       import macho_sign
-      ents = {'com.apple.developer.kernel.increased-memory-limit': True}
+      ents = plistlib.loads(Path(env['DM_ENTITLEMENTS']).read_bytes()) if env.get('DM_ENTITLEMENTS') else {'com.apple.developer.kernel.increased-memory-limit': True}
       t(f'entitlements asked for: {", ".join(ents)} (' + str(macho_sign.sign(str(app / 'DmIOS'), bundle_id, ents)) + '-byte ad-hoc signature)')
       # Read the signature back (build_ipa.sh's codesign -d check): the entitlement only reaches iOS if the signing
       # tool keeps what the executable asks for, and inside LiveContainer the limit is LiveContainer's own App ID's
@@ -578,11 +640,24 @@ def main():
     icons = icon.exists() and make_icons(icon, app)
     if not icon.exists(): t(f'no app icon ({icon} not found): the home-screen icon stays blank')
     with open(app / 'Info.plist', 'wb') as f:
-        pl = info_plist(bundle_id, name, version, gp('app_category'), show_fps, lang, sdk_ver, sdk_build, icons)
+        commit = env.get('DM_COMMIT')
+        if not commit:
+            r = subprocess.run(['git', '-C', str(REPO), 'rev-parse', '--short=12', 'HEAD'], capture_output=True, text=True)
+            if r.returncode == 0 and r.stdout.strip():
+                commit = r.stdout.strip()
+                d = subprocess.run(['git', '-C', str(REPO), 'status', '--porcelain', '--untracked-files=no'], capture_output=True, text=True)
+                if d.stdout.strip(): commit += '+dirty'
+            elif (REPO / '.nxnative-commit').exists(): commit = (REPO / '.nxnative-commit').read_text().strip()
+        prewarm = env.get('DM_PREWARM_UPLOAD_URL')
+        if prewarm is None and (DM / 'services/prewarm-inbox/endpoint.txt').exists():
+            prewarm = (DM / 'services/prewarm-inbox/endpoint.txt').read_text().strip()
+        pl = info_plist(bundle_id, name, version, gp('app_category'), show_fps, lang, sdk_ver, sdk_build, icons,
+                        title_id=game, chain=v if gfx == 'nvn' and not capture else None,
+                        commit=commit or None, prewarm_url=prewarm if gfx == 'nvn' and prewarm else None)
         if env.get('DM_METAL_CAPTURE') == '1': pl['MetalCaptureEnabled'] = True; t('Metal frame capture: enabled (DM_METAL_CAPTURE=1)')   # the host's DM_GPU_CAPTURE switch
         sp = env.get('NXW_SPLIT_DATA', '')
         if sp and sp != '0':   # a split build: the import screen names the data folder and its size
-            dsize = sum(n for d in (romfs, aoc if aoc and aoc.is_dir() else None) if d for _, _, n in list_files(d)) + (library_size(msl_ios / msldir) if gfx == 'nvn' and not capture else sum(n for _, _, n in list_files(msl_ios / msldir)))
+            dsize = sum(n for d in (romfs, aoc if aoc and aoc.is_dir() else None) if d for _, _, n in list_files(d)) + (library_size(msl_ios / msldir) if gfx == 'nvn' and not capture else sum(n for _, _, n in list_files(msl_ios / msldir)) if msldir else 0)
             pl.update(data_help_plist(sp, env.get('DM_COPY_ROMFS', 'YES'), romfs, image, out_ipa.stem, dsize))
         elif env.get('DM_COPY_ROMFS') == 'NO':   # a separate build: the import screen asks for the RomFS image beside the IPA
             dsize = Path(romfs).stat().st_size if image else sum(n for _, _, n in list_files(romfs))
@@ -595,25 +670,35 @@ def main():
     split = env.get('NXW_SPLIT_DATA', '')
     maps = [f'Payload/DmIOS.app={app}']
     if pso: maps.append(f'Payload/DmIOS.app/pso={pso}')
-    # The pulling vertex libraries (<key>_bp) serve the hybrid pipelines: packed when the profile compiles pso_mtl4 in (DM_GAME_PSO_MTL4), or IOS_PULL=1, and always with an archive (build_ipa.sh)
-    m = re.search(r'^#define DM_GAME_PSO_MTL4 (\d)', (gen / 'profile/game_profile.h').read_text(encoding='utf-8'), re.M)
-    pull = env.get('IOS_PULL') or (m.group(1) if m else '0')
-    skip_bp = not pso and pull != '1'
+    # The pulling vertex libraries (<key>_bp) serve the hybrid pipelines and the runtime-enabled
+    # Metal 4/prebuild: kept by default, always with an archive, omitted only on IOS_PULL=0 (build_ipa.sh)
+    skip_bp = skip_pulling(env, pso)
     if split and split != '0':
+        extras = [x for x in ('html', 'jit', 'romfs_programs') if (romfs.parent / x).is_dir()]
+        if extras: die(f'--split-data does not pack {", ".join(extras)} beside the RomFS yet: build without --split-data')
         # Split build: the IPA holds only the app (small, quick to sign and install); the game files and shader libraries go to a data folder the player copies
         # into the app's Documents (dm/ios/Sources/main.m looks for <Documents>/romfs and <Documents>/<folder>/romfs, and takes msl/ and aoc/ beside it)
         data = Path(split) if split not in ('1', 'YES') else out_ipa.with_name(out_ipa.stem + '-data')
-        part, src = library_part(msl_ios / msldir, msldir, base / 'msl_subset', skip_bp) if gfx == 'nvn' and not capture else (f'msl/{msldir}', msl_ios / msldir)
-        split_data(data, {'romfs': romfs, part: src, **({'aoc': aoc} if has_aoc else {})},
+        parts = {'romfs': romfs, **({'aoc': aoc} if has_aoc else {})}
+        if msldir:
+            part, src = library_part(msl_ios / msldir, msldir, base / 'msl_subset', skip_bp) if gfx == 'nvn' and not capture else (f'msl/{msldir}', msl_ios / msldir)
+            parts[part] = src
+        split_data(data, parts,
                    f'game\t{game}\nbundle_id\t{bundle_id}\nversion\t{version}\nchain\t{v}\ngfx\t{gfx}\n', name, skip_suffix=('_bp.metallib',) if skip_bp else ())
     else:
-        maps.append(f'Payload/DmIOS.app/msl/{msldir}={msl_ios / msldir}')   # shaders stay in the IPA also when the game files are separate
+        if msldir: maps.append(f'Payload/DmIOS.app/msl/{msldir}={msl_ios / msldir}')   # shaders stay in the IPA also when the game files are separate
+        if gfx == 'nvn' and not capture and (((gd / 'gl_capture.tsv').stat().st_size if (gd / 'gl_capture.tsv').exists() else 0) or (msl_ios / 'gl/gl_shaders.metallib').exists() or (msl_ios / 'gl/gl_shaders.tsv').exists()):
+            if not ((msl_ios / 'gl/gl_shaders.metallib').stat().st_size if (msl_ios / 'gl/gl_shaders.metallib').exists() else 0) or not ((msl_ios / 'gl/gl_shaders.tsv').stat().st_size if (msl_ios / 'gl/gl_shaders.tsv').exists() else 0):
+                die(f'no complete supplemental GL shader library and table at {msl_ios}/gl')
+            maps.append(f'Payload/DmIOS.app/msl/gl={msl_ios / "gl"}')
         if has_aoc: maps.append(f'Payload/DmIOS.app/aoc={aoc}')
         maps += romfs_maps(env.get('DM_COPY_ROMFS', 'YES'), romfs, image, base / 'romfs.id', game, version, env.get('PKG') or pkg)
+        for extra in ('html', 'jit', 'romfs_programs'):   # beside the RomFS, as build_ipa.sh packs them
+            if (romfs.parent / extra).is_dir(): maps.append(f'Payload/DmIOS.app/{extra}={romfs.parent / extra}'); t(f'{extra}: {romfs.parent / extra}')
     t('pack IPA (already-compressed game files stored, everything else deflated)')
-    r = subprocess.run([sys.executable, str(IOS / 'tools/pack_ipa.py'), str(out_ipa), '--store', ':'.join(gp('zip_store').split(':')),
+    r = subprocess.run([sys.executable, str(IOS / 'tools/pack_ipa.py'), str(out_ipa), '--store', ':'.join(dict.fromkeys(gp('zip_store').split(':') + ['.img'])),   # msl b-<chain>.img is metallibs in a container: deflating it single-threaded buys nothing
                         '--exec', 'Payload/DmIOS.app/DmIOS', '--skip', 'Payload/DmIOS.app/msl', '--skip', 'Payload/DmIOS.app/aoc', '--skip', 'Payload/DmIOS.app/romfs', '--skip', 'Payload/DmIOS.app/romfs.img', '--skip', 'Payload/DmIOS.app/romfs.id',
-                        '--skip', 'Payload/DmIOS.app/pso', *(['--skip-suffix', '_bp.metallib'] if skip_bp else []), *maps])
+                        '--skip', 'Payload/DmIOS.app/pso', '--skip', 'Payload/DmIOS.app/html', '--skip', 'Payload/DmIOS.app/jit', '--skip', 'Payload/DmIOS.app/romfs_programs', '--skip', 'Payload/DmIOS.app/_CodeSignature', '--skip', 'Payload/DmIOS.app/embedded.mobileprovision', *(['--skip-suffix', '_bp.metallib'] if skip_bp else []), *maps])
     if r.returncode: die('pack_ipa')
     sz = out_ipa.stat().st_size; t(f'done: {out_ipa} ({sz / 2**30:.1f} GB)' if sz >= 2**30 else f'done: {out_ipa} ({sz / 2**20:.1f} MB)')
 

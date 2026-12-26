@@ -147,7 +147,7 @@ def std_font():
     (on Linux DejaVu Sans, a TTF with broad coverage but no CJK: set STD_FONT for a game whose text needs it)"""
     windir = os.environ.get('WINDIR', r'C:\Windows')
     linux = ['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', '/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf']
-    return _first([os.environ.get('STD_FONT'), setting('std_font'), os.path.join(windir, 'Fonts', 'ARIALUNI.TTF'), os.path.join(windir, 'Fonts', 'arial.ttf')] + ([] if WINDOWS else linux))
+    return _first([os.environ.get('STD_FONT'), setting('std_font')] + [os.path.join(windir, 'Fonts', f) for f in ('ARIALUNI.TTF', 'YuGothR.ttc', 'msgothic.ttc', 'msyh.ttc', 'malgun.ttf', 'arial.ttf')] + ([] if WINDOWS else linux))
 
 
 _TBD_TARGETS = re.compile(r'(targets:\s*\[)([^\]]*)(\])')
