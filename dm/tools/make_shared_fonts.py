@@ -5,7 +5,7 @@ A game sizes each nn::fontll font engine's work memory for Nintendo's font of th
 Mario Tennis Fever's 50 KB engine needs 56-60 KB for macOS's Arial Unicode as it is (LoadFont 201, then a crash), 44-48 KB for it unhinted, at most 32 KB for an unhinted Japanese cut
 (docs/reference/services.md, "Shared font stand-ins sized for the game's font engines"). So every cut drops the hinting (fpgm, prep, cvt and each glyph's instructions) and the layout tables but kerning, and
 holds the characters of its type only, as Nintendo's set splits them; each takes a name of its own, as a game can load several types into one engine.
-Usage: make_shared_fonts.py out_dir [source.ttf]; needs fontTools (pip install fonttools)"""
+Usage: make_shared_fonts.py out_dir [source.ttf [letters.ttf]]; needs fontTools (pip install fonttools)"""
 import os, sys
 from fontTools import subset
 from fontTools.ttLib import TTFont
@@ -69,4 +69,4 @@ def build(out_dir, src=SOURCE, letters=LETTERS):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__ or 'usage: make_shared_fonts.py out_dir [source.ttf]')
-    build(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else SOURCE)
+    build(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else SOURCE, sys.argv[3] if len(sys.argv) > 3 else os.environ.get('LETTER_FONT') or LETTERS)
