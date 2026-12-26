@@ -368,7 +368,7 @@ class SeparateRomfs(unittest.TestCase):
         self.assertNotIn('systemPinkColor', help_m)
         self.assertIn('romfs_document_images', main_m)                  # any .img name in Documents is accepted, no rename
         y = (REPO / '.github/workflows/universal-ipa.yml').read_text()
-        self.assertEqual(y.count('INSTALL.txt'), 4)              # written and uploaded by both jobs
+        self.assertEqual(y.count('INSTALL.txt'), 8)              # written per output mode and uploaded by both jobs
         self.assertIn('Import game data', y)
 
 class NroCollection(unittest.TestCase):
@@ -831,6 +831,97 @@ class MergeShards(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 build_app.ensure_chain_tables(gd, shader / 'ios', f'b-{chain}', chain, 'f' * 12, game)
 
+    def test_profile_tables_pso_manifest_optional(self):
+        # Run #12: [5/6] died "pso_manifest.tsv is missing" -- Guilty Gear's derived profile has
+        # no recorded prewarm seeds. build_ipa.sh logs "no bundled prewarm seed list" and goes
+        # on; only shader_map/c1_full are required for NVN. pso_pairs falls back to the split's
+        # side copy beside the shader package.
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); gd = td / 'profile'; gd.mkdir(); dmres = td / 'dm'; dmres.mkdir()
+            side = td / 'shader'; side.mkdir()
+            for f in ('shader_map.tsv', 'c1_full.tsv', 'shader_pairs.tsv'):
+                (gd / f).write_text(f + '\n')
+            (side / 'pso_pairs.tsv').write_text('side\n')
+            copied = build_app.profile_tables(gd, dmres, 'nvn', side_dir=side)
+            self.assertEqual(sorted(copied), ['c1_full.tsv', 'pso_pairs.tsv', 'shader_map.tsv', 'shader_pairs.tsv'])
+            self.assertEqual((dmres / 'pso_pairs.tsv').read_text(), 'side\n')
+            self.assertFalse((dmres / 'pso_manifest.tsv').exists())
+            # manifest present: .gz preferred, as build_ipa.sh
+            (gd / 'pso_manifest.tsv').write_text('plain\n'); (gd / 'pso_manifest.tsv.gz').write_bytes(b'gz')
+            copied = build_app.profile_tables(gd, dmres, 'nvn', side_dir=side)
+            self.assertIn('pso_manifest.tsv.gz', copied); self.assertNotIn('pso_manifest.tsv', copied)
+            # required tables still die when missing (not capture)
+            (gd / 'shader_map.tsv').unlink()
+            with self.assertRaises(SystemExit): build_app.profile_tables(gd, dmres, 'nvn', side_dir=side)
+            build_app.profile_tables(gd, dmres, 'nvn', capture=True, side_dir=side)
+
+    def test_synthetic_pack_fixture(self):
+        # End-to-end pack path short of host compile: derived profile without pso_manifest,
+        # merged ios library image (with _bp pulling libraries), separate RomFS identity,
+        # profile tables + control + fonts into DmIOS.app/dm, pack_ipa maps as build_app makes
+        # them. Asserts the IPA layout the device expects and no link.rsp inside the bundle.
+        sys.path.insert(0, str(REPO / 'dm/tools'))
+        import romfs_image, shader_lib
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td); chain = 'a' * 12
+            gd = td / 'profile'; gd.mkdir()
+            for f in ('shader_map.tsv', 'c1_full.tsv', 'cb_extent.tsv', 'shader_pairs.tsv'):
+                (gd / f).write_text(f + '\n')
+            app = td / 'Payload/DmIOS.app'; (app / 'dm').mkdir(parents=True)
+            (app / 'DmIOS').write_bytes(b'\xcf\xfa\xed\xfe' + b'\0' * 64)
+            build_app.profile_tables(gd, app / 'dm', 'nvn', side_dir=td)
+            (app / 'dm/control.nacp').write_bytes(b'nacp')
+            pl = build_app.info_plist('org.nxnativewindows.0100ab401f136000', 'Guilty Gear Strive', '1.08',
+                                      'public.app-category.games', False, 'en-US', '27.3', '24C60', True,
+                                      title_id='0100AB401F136000', chain=chain, commit='abc123')
+            self.assertEqual(pl['DMTitleID'], '0100AB401F136000'); self.assertEqual(pl['DMChain'], chain)
+            self.assertIn('UIWindowSceneSessionRoleExternalDisplayNonInteractive', pl['UIApplicationSceneManifest']['UISceneConfigurations'])
+            self.assertNotIn('CFBundleIconName', pl['CFBundleIcons']['CFBundlePrimaryIcon'])
+            (app / 'Info.plist').write_bytes(plistlib.dumps(pl, fmt=plistlib.FMT_BINARY))
+            msl = td / 'shader/ios'; msl.mkdir(parents=True)
+            shader_lib.write({'k_b.metallib': b'base', 'k_bp.metallib': b'pulling',
+                              'inputs.tsv': b'game\t0100AB401F136000\n'}, str(msl / f'b-{chain}.img'))
+            src = td / 'romfs'; (src / 'RED').mkdir(parents=True); (src / 'RED/pak.bin').write_bytes(b'game' * 100)
+            img = td / 'RomFS.img'; romfs_image.pack(src, img)
+            maps = [f'Payload/DmIOS.app={app}', f'Payload/DmIOS.app/msl/b-{chain}={msl / f"b-{chain}"}']
+            maps += build_app.romfs_maps('NO', img, True, td / 'romfs.id', '0100AB401F136000', '1.08', 'v524288')
+            out = td / 'out.ipa'
+            r = subprocess.run([sys.executable, str(REPO / 'dm/ios/tools/pack_ipa.py'), str(out),
+                                '--store', '.nro:.pak:.ttf:.metallib:.img', '--exec', 'Payload/DmIOS.app/DmIOS',
+                                '--skip', 'Payload/DmIOS.app/msl', '--skip', 'Payload/DmIOS.app/romfs.id', *maps],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            names = zipfile.ZipFile(out).namelist()
+            for want in ('Payload/DmIOS.app/DmIOS', 'Payload/DmIOS.app/Info.plist', 'Payload/DmIOS.app/romfs.id',
+                         f'Payload/DmIOS.app/msl/b-{chain}.img', 'Payload/DmIOS.app/dm/shader_map.tsv',
+                         'Payload/DmIOS.app/dm/c1_full.tsv', 'Payload/DmIOS.app/dm/control.nacp'):
+                self.assertIn(want, names)
+            self.assertFalse([n for n in names if n.endswith('link.rsp') or 'pso_manifest' in n], names)
+
+    def test_shared_fonts_six_stand_ins(self):
+        try: import fontTools  # noqa: F401
+        except ImportError: self.skipTest('fontTools not installed')
+        src = next((p for p in ('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+                                r'C:\Windows\Fonts\arial.ttf') if Path(p).exists()), None)
+        bold = next((p for p in ('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+                                 r'C:\Windows\Fonts\arialbd.ttf') if Path(p).exists()), None)
+        if not src or not bold: self.skipTest('no source font')
+        with tempfile.TemporaryDirectory() as td:
+            r = subprocess.run([sys.executable, str(REPO / 'dm/tools/make_shared_fonts.py'), td, src, bold],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(sorted(p.name for p in Path(td).glob('*.ttf')),
+                             ['chinese_simplified.ttf', 'chinese_simplified_ext.ttf', 'chinese_traditional.ttf',
+                              'korean.ttf', 'nintendo_ext.ttf', 'standard.ttf'])
+
+    def test_pulling_libraries_kept_by_default(self):
+        # build_ipa.sh keeps _bp pulling libraries unless IOS_PULL=0 (runtime Metal 4/prebuild);
+        # the older fork dropped them unless pso_mtl4/IOS_PULL=1.
+        self.assertFalse(build_app.skip_pulling({}, None))
+        self.assertFalse(build_app.skip_pulling({'IOS_PULL': '1'}, None))
+        self.assertTrue(build_app.skip_pulling({'IOS_PULL': '0'}, None))
+        self.assertFalse(build_app.skip_pulling({'IOS_PULL': '0'}, Path('pso')))
+
     def test_universal_workflow_sharding(self):
         y = (REPO / '.github/workflows/universal-ipa.yml').read_text()
         for want in ('shard-windows:', 'shard-linux:', 'needs: shard-windows', 'needs: shard-linux',
@@ -838,6 +929,22 @@ class MergeShards(unittest.TestCase):
                      'shader-shard-Linux-*', 'default: "1"', 'reuse_shard_run_id',
                      'inputs.reuse_shard_run_id ==', 'run-id: ${{ inputs.reuse_shard_run_id'):
             self.assertIn(want, y)
+        # job tails: shards upload their shard, final jobs collect/upload before cache save
+        # (a save before the 17 GB upload can starve it; both mode must not ship IPA-only)
+        for job, tail in (('shard-windows', ['Compile shader shard', 'Upload shader shard', 'Upload diagnostics']),
+                          ('shard-linux', ['Compile shader shard', 'Upload shader shard', 'Upload diagnostics']),
+                          ('build-windows', ['Build unsigned iOS IPA', 'Collect RomFS image for upload',
+                                             'Upload IPA and RomFS', 'Upload diagnostics', 'Save compiled shader cache']),
+                          ('build-linux', ['Build unsigned iOS IPA', 'Collect RomFS image for upload',
+                                           'Upload IPA and RomFS', 'Upload diagnostics', 'Save compiled shader cache'])):
+            import re as _re
+            seg = y[y.index(f'\n  {job}:'):]
+            nxt = _re.search(r'\n  [a-z][a-z-]*:\n', seg[10:])
+            seg = seg[:10 + nxt.start()] if nxt else seg
+            pos = [seg.index(f'- name: {n}') for n in tail]
+            self.assertEqual(pos, sorted(pos), job)
+        self.assertIn('both mode: RomFS.img missing', y)
+        self.assertIn('IPA builder failed with exit code', y)
 
 
 class OneLaunch(unittest.TestCase):
